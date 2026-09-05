@@ -1,0 +1,118 @@
+"""Low-rank adaptation for the ViT encoders, with the variants that earned their place.
+
+Why this exists here rather than via `peft`: the wrapper has to compose with `unfreeze_last`,
+with `RadioEncoder`'s aliased submodules, and with a checkpoint format the Kaggle side already
+loads strictly. Eighty lines of explicit code is cheaper to reason about than a dependency
+whose merge semantics we would have to verify anyway.
+
+Three variants are implemented because each fixes a *specific* failure of plain LoRA:
+
+* **rsLoRA** (Kalajdzievski, arXiv:2312.03732) scales by ``alpha/sqrt(r)`` instead of
+  ``alpha/r``. Under the original scaling, gradients through the adapter shrink as r grows, so
+  larger ranks stop helping and people conclude "rank does not matter" when what they measured
+  was the scaling. This is the difference between r being a usable knob and a dead one.
+* **DoRA** (Liu et al., ICML 2024, arXiv:2402.09353) splits each weight into magnitude and
+  direction, ``W = m * V/||V||``, and adapts only the direction. Full fine-tuning changes both
+  together; DoRA's separation is what lets a low-rank update behave like a much larger one, and
+  the advantage grows as r shrinks.
+* **LoRA+** (Hayou et al., ICML 2024, arXiv:2402.12354) gives B a much higher learning rate
+  than A. With B initialised at zero and A random, a shared learning rate makes B the bottleneck;
+  the fix is two parameter groups, which costs nothing.
+
+The load-bearing property for us is the one measured in *LoRA Learns Less and Forgets Less*
+(Biderman et al., TMLR 2024): full fine-tuning induces perturbations of 10-100x higher rank and
+forgets the pretrained representation, while LoRA is constrained to stay near it. DINOv3-base
+reaches the SAME training fit as DINOv2-base here (0.9385 vs 0.9386) and generalises 0.021
+worse - it is not failing to learn, it is discarding what it knew. That is the failure LoRA
+addresses, and it is why this is worth trying on DINOv3 specifically.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+
+# Attention-only adaptation underperforms attention+MLP on vision tasks, and most of the gain
+# comes from the MLP projections - so the default covers both rather than just qkv.
+DEFAULT_TARGETS = ("qkv", "proj", "fc1", "fc2")
+
+
+class LoRALinear(nn.Module):
+    """``nn.Linear`` with a frozen base weight and a trainable low-rank update.
+
+    At initialisation B is zero (and, under DoRA, the magnitude equals the base weight's row
+    norm), so the wrapped layer reproduces the base layer *exactly*. That is asserted in the
+    smoke test rather than assumed: an adapter that perturbs the model at step 0 silently
+    invalidates the warm start it was supposed to preserve.
+    """
+
+    def __init__(self, base: nn.Linear, r: int, alpha: float, dropout: float,
+                 use_rslora: bool = True, use_dora: bool = False) -> None:
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad = False
+        self.r = r
+        self.use_dora = use_dora
+        self.scaling = alpha / math.sqrt(r) if use_rslora else alpha / r
+        self.lora_A = nn.Parameter(torch.empty(r, base.in_features))
+        self.lora_B = nn.Parameter(torch.zeros(base.out_features, r))
+        nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
+        self.drop = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+        if use_dora:
+            # Per-output-row norm, matching the reference implementation's dim=1.
+            self.dora_m = nn.Parameter(base.weight.detach().norm(dim=1, keepdim=True).clone())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.use_dora:
+            delta = (self.drop(x) @ self.lora_A.T) @ self.lora_B.T
+            return self.base(x) + delta * self.scaling
+        # DoRA has to compose the effective weight, because the magnitude rescale acts on the
+        # direction of (W0 + dW) as a whole and cannot be expressed as a residual on the output.
+        w = self.base.weight + (self.lora_B @ self.lora_A) * self.scaling
+        w = w * (self.dora_m / w.norm(dim=1, keepdim=True).clamp_min(1e-8))
+        return nn.functional.linear(self.drop(x), w, self.base.bias)
+
+
+def apply_lora(module: nn.Module, r: int = 16, alpha: float = 32.0, dropout: float = 0.05,
+               targets: tuple[str, ...] = DEFAULT_TARGETS, use_rslora: bool = True,
+               use_dora: bool = False) -> tuple[int, int]:
+    """Replace matching ``nn.Linear`` children in-place. -> (n_wrapped, n_trainable_params)."""
+    wrapped = 0
+
+    def walk(mod: nn.Module) -> None:
+        nonlocal wrapped
+        for name, child in list(mod.named_children()):
+            if isinstance(child, nn.Linear) and name in targets:
+                setattr(mod, name, LoRALinear(child, r, alpha, dropout, use_rslora, use_dora))
+                wrapped += 1
+            else:
+                walk(child)
+
+    walk(module)
+    n_train = sum(p.numel() for p in module.parameters() if p.requires_grad)
+    return wrapped, n_train
+
+
+def param_groups(model: nn.Module, lr: float, lr_ratio: float = 16.0) -> list[dict]:
+    """LoRA+ groups: B (and the DoRA magnitude) get ``lr_ratio`` times A's learning rate.
+
+    Returns only the adapter parameters; the caller keeps its own groups for the head and the
+    other newly-initialised modules, which are not low-rank and want their own schedule.
+    """
+    a_params, b_params = [], []
+    for n, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if n.endswith("lora_A"):
+            a_params.append(p)
+        elif n.endswith("lora_B") or n.endswith("dora_m"):
+            b_params.append(p)
+    groups = []
+    if a_params:
+        groups.append({"params": a_params, "lr": lr, "name": "lora_A"})
+    if b_params:
+        groups.append({"params": b_params, "lr": lr * lr_ratio, "name": "lora_B"})
+    return groups

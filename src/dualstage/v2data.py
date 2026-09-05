@@ -1,0 +1,75 @@
+"""Triplet sampling for the redesign — 3 adjacent slices per encoder pass.
+
+The encoder is fed the 3-channel input it was pretrained on, so "depth" is expressed as
+several triplets per series rather than as channels. Triplet centres are spread over the
+series' DISTINCT cached slices (the cache pads ~70% of slot-images by repeating the last
+index, so sampling over all 24 would feed duplicates), with per-position jitter at train
+time and a deterministic spread at eval.
+
+Training uses K_TRAIN triplets and evaluation uses every available one — the same asymmetry
+the baseline uses with its 4 groups, and the reason the subsample doubles as slice
+augmentation.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+# TR, EchoTime, pixel spacing, n_slices. SliceThickness is dropped: it is not in the
+# baseline's HDR_TAGS allowlist so it was never read, and the extractor measured it 0%
+# populated. Kept out rather than fed to the model as a constant zero.
+META_COLS = [0, 1, 2, 4]
+
+
+def triplet_centres(n_distinct: int, k: int, jitter: bool, rng, max_jit: float = 1.0):
+    """``k`` triplet centres spread over [1, n_distinct-2], monotonic."""
+    lo, hi = 1, max(n_distinct - 2, 1)
+    if hi <= lo:
+        return np.full(k, lo, dtype=np.int64)
+    base = np.linspace(lo, hi, k)
+    if jitter:
+        base = base + rng.uniform(-max_jit, max_jit, k)
+    return np.sort(np.clip(np.round(base), lo, hi).astype(np.int64))
+
+
+def load_triplets(C, n_distinct, sel, k: int, jitter: bool, rng, max_jit: float = 1.0):
+    """-> (len(sel), n_slot, k, 3, H, W) uint8. Absent slots are zero and masked later."""
+    n_slot = C.shape[1]
+    H, W = C.shape[3], C.shape[4]
+    out = np.zeros((len(sel), n_slot, k, 3, H, W), np.uint8)
+    for bi, i in enumerate(sel):
+        for s in range(n_slot):
+            nd = int(n_distinct[i, s])
+            if nd <= 0:
+                continue
+            for ti, c in enumerate(triplet_centres(nd, k, jitter, rng, max_jit)):
+                lo = max(0, min(c - 1, nd - 3)) if nd >= 3 else 0
+                idx = np.clip(np.arange(lo, lo + 3), 0, nd - 1)
+                out[bi, s, ti] = C[i, s, idx]
+    return out
+
+
+def normalise_meta(meta_raw, mask):
+    """Log-scale the wide-dynamic-range columns, then standardise over present slots.
+
+    TR spans 18-6600 ms and slice counts run to 160, so a raw linear feature would let one
+    column dominate the MLP's input scale. Statistics come from present slots only, since
+    absent ones are structural zeros rather than measurements.
+    """
+    m = meta_raw[:, :, META_COLS].astype(np.float32).copy()
+    # NaN before anything else. PixelSpacing is absent on some series, so the extractor
+    # stored NaN there — and a single NaN poisons mean/std for the WHOLE array, which is
+    # how every metadata feature arrived as NaN and the model emitted NaN logits from
+    # step 1. A missing acquisition parameter is structurally the same as an absent slot:
+    # zero it and let the mask carry the information.
+    m = np.nan_to_num(m, nan=0.0, posinf=0.0, neginf=0.0)
+    m = np.log1p(np.clip(m, 0, None))
+    present = mask > 0.5
+    mu = m[present].mean(0)
+    sd = m[present].std(0)
+    sd[sd < 1e-6] = 1.0
+    m = (m - mu) / sd
+    m[~present] = 0.0
+    if not np.isfinite(m).all():
+        raise ValueError("metadata still non-finite after normalisation")
+    return m.astype(np.float32)

@@ -1,0 +1,20 @@
+{
+ "campaign": "baseline-repro",
+ "note": "kernel training arm at the notebook DEFAULT config (3 slices/slot), r224 vs r336; r336 selected \u2014 kept for audit; the explorer skips it because the verbatim path emits no preds_val.csv",
+ "source": "scripts/run_baseline_train.py (pilkwang kernel main(), no-package branch)",
+ "slices_per_slot": 3,
+ "n_group": 1,
+ "group": 3,
+ "img_cache": 336,
+ "configs": [
+  "r224",
+  "r336"
+ ],
+ "epochs": 10,
+ "seed": 2026,
+ "labels": "report_labels_v2 (LLM) for 4406/4407, lexicon for 1",
+ "split": "report-text md5 %5, fold 0 held out (= kernel's rule)",
+ "caveat": "shipped weights were fitted at 12 slices/slot; this is the default config, not the package config",
+ "wall_time_s": 600,
+ "superseded_by": "kernel-baseline-repro-train-3sl (identical config+seed, recorder-enabled so it carries per-study predictions)"
+}

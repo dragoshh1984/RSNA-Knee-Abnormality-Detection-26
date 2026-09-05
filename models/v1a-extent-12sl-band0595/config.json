@@ -1,0 +1,20 @@
+{
+ "campaign": "variants-r1",
+ "note": "V1a extent: 12sl @ band 0.05-0.95 (V0 is 0.20-0.80). Isolates extent from density; free.",
+ "img": 336,
+ "slices_per_slot": 12,
+ "epochs": 60,
+ "seed": 2026,
+ "band": [
+  0.05,
+  0.95
+ ],
+ "cache_img": 336,
+ "erase_p": 0.0,
+ "slot_drop_p": 0.0,
+ "erase_holes": null,
+ "erase_h": null,
+ "erase_w": null,
+ "n_group": 4,
+ "group": 3
+}

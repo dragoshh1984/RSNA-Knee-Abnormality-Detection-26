@@ -1,0 +1,61 @@
+{
+ "cv_mean": 0.8487839240295871,
+ "cv_sd": 0.009376496135169046,
+ "per_fold": {
+  "fold0": 0.8489800577664474,
+  "fold1": 0.8372208880198265,
+  "fold2": 0.8647088166789878,
+  "fold3": 0.8419299269491312,
+  "fold4": 0.851079930733543
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8489800577664474,
+   "best_epoch": 15,
+   "n_holdout": 881
+  },
+  {
+   "fold": 1,
+   "best_holdout": 0.8372208880198265,
+   "best_epoch": 27,
+   "n_holdout": 834
+  },
+  {
+   "fold": 2,
+   "best_holdout": 0.8647088166789878,
+   "best_epoch": 12,
+   "n_holdout": 937
+  },
+  {
+   "fold": 3,
+   "best_holdout": 0.8419299269491312,
+   "best_epoch": 21,
+   "n_holdout": 885
+  },
+  {
+   "fold": 4,
+   "best_holdout": 0.851079930733543,
+   "best_epoch": 21,
+   "n_holdout": 870
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": 12,
+ "seed": 2026,
+ "wall_time_s": 10247,
+ "variant": {
+  "design": "v2",
+  "backbone": "vit_small_patch14_dinov2.lvd142m",
+  "meta": true,
+  "k_train": 4,
+  "text_emb": "cache/report_emb_qwen3-0.6b",
+  "text_lambda": 0.05,
+  "shuffle_text": false,
+  "k_eval": 6,
+  "batch": 4,
+  "unfreeze_last": 6,
+  "patience": 10
+ }
+}

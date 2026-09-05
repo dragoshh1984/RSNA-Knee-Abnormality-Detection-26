@@ -1,0 +1,20 @@
+{
+ "campaign": "variants-r1",
+ "note": "V2 resolution: 448 px model AND cache, 12sl, band 0.20-0.80. Everything else V0.",
+ "img": 448,
+ "slices_per_slot": 12,
+ "epochs": 60,
+ "seed": 2026,
+ "band": [
+  0.2,
+  0.8
+ ],
+ "cache_img": 448,
+ "erase_p": 0.0,
+ "slot_drop_p": 0.0,
+ "erase_holes": null,
+ "erase_h": null,
+ "erase_w": null,
+ "n_group": 4,
+ "group": 3
+}

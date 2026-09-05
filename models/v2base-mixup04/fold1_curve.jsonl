@@ -1,0 +1,9 @@
+{"epoch": 1, "loss": 0.48583309693186805, "holdout": 0.6954610485239674, "train": 0.7476247586511788, "skipped_steps": 1, "nonfinite_preds": 0}
+{"epoch": 2, "loss": 0.46992730235706, "holdout": 0.7307477649185771, "train": 0.7851703455306328, "skipped_steps": 1, "nonfinite_preds": 0}
+{"epoch": 3, "loss": 0.4626025451057302, "holdout": 0.7549172165935797, "train": 0.8080026427732535, "skipped_steps": 0, "nonfinite_preds": 0}
+{"epoch": 4, "loss": 0.45802725446050674, "holdout": 0.7736913510764584, "train": 0.8214606169878249, "skipped_steps": 0, "nonfinite_preds": 0}
+{"epoch": 5, "loss": 0.4549528046991897, "holdout": 0.791000807362802, "train": 0.8371685664755476, "skipped_steps": 0, "nonfinite_preds": 0}
+{"epoch": 6, "loss": 0.4522413791961392, "holdout": 0.7896253205060689, "train": 0.840230241519225, "skipped_steps": 0, "nonfinite_preds": 0}
+{"epoch": 7, "loss": 0.44835360156328385, "holdout": 0.800259663271496, "train": 0.8388309987469779, "skipped_steps": 0, "nonfinite_preds": 0}
+{"epoch": 8, "loss": 0.445994959366148, "holdout": 0.800067500109967, "train": 0.8459309455880244, "skipped_steps": 0, "nonfinite_preds": 0}
+{"epoch": 9, "loss": 0.4435409665741819, "holdout": 0.808613457700138, "train": 0.8511272723952564, "skipped_steps": 0, "nonfinite_preds": 0}

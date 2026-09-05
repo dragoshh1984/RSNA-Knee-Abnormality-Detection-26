@@ -1,0 +1,134 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How we judge a label set</title>
+<style>
+:root{--bg:#fbfaf8;--pan:#fff;--ink:#17160f;--mut:#6b6658;--line:#e3dfd4;
+      --a:#1d4ed8;--b:#b45309;--ok:#047857;--no:#b91c1c;--code:#f4f1ea}
+@media(prefers-color-scheme:dark){:root{--bg:#131310;--pan:#1c1c18;--ink:#f0ece2;--mut:#9a9484;
+      --line:#33322b;--a:#60a5fa;--b:#fbbf24;--ok:#34d399;--no:#f87171;--code:#232320}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+  font:15.5px/1.65 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+.w{max-width:860px;margin:0 auto;padding:40px 24px 80px}
+h1{font-size:29px;margin:0 0 4px;letter-spacing:-.02em}
+.sub{color:var(--mut);margin:0 0 30px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.13em;color:var(--mut);
+   margin:40px 0 12px;padding-bottom:7px;border-bottom:1px solid var(--line)}
+p{margin:0 0 12px}code{background:var(--code);padding:1px 5px;border-radius:4px;
+   font-family:ui-monospace,Menlo,monospace;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:12px 0}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--mut)}
+.num{font-family:ui-monospace,monospace;white-space:nowrap}
+.box{background:var(--pan);border:1px solid var(--line);border-radius:9px;padding:15px 18px;margin:14px 0}
+.key{border-left:3px solid var(--b);padding-left:14px;margin:16px 0;color:var(--mut)}
+.good{color:var(--ok);font-weight:600}.bad{color:var(--no);font-weight:600}
+svg{display:block;max-width:100%;height:auto;margin:8px 0}
+</style></head><body><div class="w">
+
+<h1>How we judge a label set</h1>
+<p class="sub">Why one number isn't enough — and which number sees what. RSNA knee, 2026-08-18.</p>
+
+<h2>The situation</h2>
+<p>Only <b>58</b> of our 4407 training studies have real radiologist labels. The other 4349 got
+their 12 labels by having an LLM read the report text. We want to try <em>better versions</em> of
+those LLM labels, and we need a number that says which version is better.</p>
+<p>The only truth we can check against is those 58 studies. So every candidate label set gets
+compared to the radiologist on the same 58, and whichever wins gets used to train the model.</p>
+
+<h2>Two completely different kinds of change</h2>
+<div class="box">
+<p><b>1 · CONTENT</b> — <i>which</i> studies are positive.<br>
+Example: the LLM calls Contusion positive in <b>36</b> studies; the radiologist calls it positive in
+<b>18</b>. It is over-calling. Fixing that <b>changes which studies get flagged</b>.</p>
+<p style="margin-bottom:0"><b>2 · CALIBRATION</b> — <i>how sure</i> we claim to be.<br>
+Today each label is one of five numbers: <code>0.08</code> = NO, <code>0.28</code> = UNKNOWN,
+<code>0.68 / 0.82 / 0.94</code> = YES at rising confidence. Is UNKNOWN really worth 0.28? Maybe 0.5
+is honest. That <b>changes no decision at all — only the numbers.</b></p>
+</div>
+
+<h2>AUC — what it is, and what it cannot see</h2>
+<p><b>AUC</b> answers exactly one question: <i>pick a random truly-positive study and a random
+truly-negative one — how often does the label set score the positive one higher?</i> 1.0 = always,
+0.5 = coin flip.</p>
+<p class="key">AUC only looks at <b>ORDER</b>. It never looks at the numbers themselves. Any change
+that keeps studies in the same order is <b>invisible</b> to AUC.</p>
+
+<p>Four studies, one label. The first two are truly negative, the last two truly positive:</p>
+<table>
+<thead><tr><th>version</th><th>the four values</th><th>order kept?</th><th>AUC</th><th>Brier</th></tr></thead>
+<tbody>
+<tr><td><b>A</b> baseline</td><td class="num">0.08 · 0.28 · 0.68 · 0.94</td><td>—</td>
+    <td class="num">1.000</td><td class="num">0.0477</td></tr>
+<tr><td><b>B</b> recalibrated</td><td class="num">0.02 · <b>0.50</b> · 0.70 · 0.99</td>
+    <td class="good">yes, identical order</td><td class="num good">1.000 — unchanged</td>
+    <td class="num bad">0.0851 — moved</td></tr>
+<tr><td><b>C</b> re-read</td><td class="num">0.08 · <b>0.94</b> · 0.68 · <b>0.28</b></td>
+    <td class="bad">no, reordered</td><td class="num bad">0.500 — collapsed</td>
+    <td class="num bad">0.3777 — moved</td></tr>
+</tbody></table>
+
+<p><b>B is the calibration change.</b> Every number moved, yet AUC is <i>bit-for-bit identical</i>.
+Only Brier noticed. <b>C is the content change</b> — and both metrics see it.</p>
+
+<div class="box"><p style="margin:0"><b>We verified this on the real data, not just the toy.</b>
+Re-mapping all five levels across all 57 matched gold studies × 12 labels:<br>
+macro AUC <span class="num">0.8700 → 0.8700</span> <span class="good">(identical to 12 decimal
+places)</span> · Brier <span class="num">0.1462 → 0.1786</span>.</p></div>
+
+<h2>So why does calibration matter at all?</h2>
+<p>Because the <b>model trains on those numbers.</b> The loss is weighted binary cross-entropy
+against the label value, and the training weight is <code>W = 0.25 + 0.75 × conf</code>. So the
+value and the confidence directly shape every gradient. Two label sets that AUC calls identical can
+train measurably different models.</p>
+<p>That is the trap: judge a calibration variant with AUC and you will always measure exactly
+<b>zero</b> — not because nothing changed, but because the instrument is blind.</p>
+
+<h2>The metrics that DO see the numbers</h2>
+<table>
+<thead><tr><th>metric</th><th>what it is</th><th>baseline</th></tr></thead>
+<tbody>
+<tr><td><b>Brier</b></td><td>average of <code>(label − truth)²</code>. Squared error against 0/1.
+    Lower is better.</td><td class="num">0.1462</td></tr>
+<tr><td><b>Log loss</b></td><td>the same cross-entropy the model actually trains on. Punishes
+    confident mistakes hard. Lower is better.</td><td class="num">0.4501</td></tr>
+<tr><td><b>Agreement</b></td><td>of the 57×12 = <b>684</b> yes/no cells, what fraction match the
+    radiologist. Simple, but ignores confidence entirely.</td><td class="num">0.7953</td></tr>
+<tr><td><b>Macro AUC</b></td><td>ordering quality, averaged over the 12 labels. Blind to values.
+    </td><td class="num">0.8700</td></tr>
+</tbody></table>
+<p>Brier and log loss are <b>proper scoring rules</b> — a technical term meaning you score best by
+stating your honest belief. You cannot game them by exaggerating confidence.</p>
+
+<h2>Why only 58 studies is the hard constraint</h2>
+<p>To know how trustworthy a number from 57 studies is, we <b>bootstrap</b>: draw 57 studies at
+random <i>with replacement</i>, recompute, repeat 2000 times, and look at the spread. That spread is
+how much the number would wobble if we'd happened to get a different 57 studies.</p>
+<table>
+<thead><tr><th>metric</th><th>baseline</th><th>95% of the time it lands in</th><th>so a variant must beat it by</th></tr></thead>
+<tbody>
+<tr><td>macro AUC</td><td class="num">0.8700</td><td class="num">0.8358 – 0.9027</td><td class="num">~0.034</td></tr>
+<tr><td>agreement</td><td class="num">0.7953</td><td class="num">0.7646 – 0.8260</td><td class="num">~0.032</td></tr>
+</tbody></table>
+<p>That bar is high — but it is reachable <b>where the damage actually is</b>. Fixing Contusion
+alone (agreement 0.614) is worth about <b>+0.020</b>. Fixing Contusion + Synovitis + Effusion is
+about <b>+0.043</b>, which clears it outright. Fixing Baker's, already at 0.895, is worth almost
+nothing.</p>
+
+<h2>The rule we're adopting</h2>
+<div class="box">
+<p>Every variant <b>declares which kind it is</b>, and is judged by the instrument that can see it.
+All four numbers get reported either way, so nothing hides.</p>
+<table style="margin-bottom:0">
+<thead><tr><th>variant type</th><th>gated on</th><th>why</th></tr></thead>
+<tbody>
+<tr><td><b>CONTENT</b><br><span style="color:var(--mut)">re-read reports, fix over-calling</span></td>
+    <td>macro AUC + per-label agreement</td><td>it moves the ordering, so AUC sees it</td></tr>
+<tr><td><b>CALIBRATION</b><br><span style="color:var(--mut)">what UNK is worth, conf → weight</span></td>
+    <td>Brier + log loss</td><td>AUC is provably blind — measured, not assumed</td></tr>
+</tbody></table>
+</div>
+<p style="color:var(--mut)">Label triage is only step one. Anything that clears its gate then gets
+trained with the real model and checked on the leaderboard — because the leaderboard is the only
+thing that grades against real radiologist labels at scale.</p>
+
+</div></body></html>

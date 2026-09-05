@@ -1,0 +1,33 @@
+{
+ "fold": 1,
+ "n_holdout": 834,
+ "baseline": 0.8378145976844632,
+ "tricks": [
+  {
+   "label": "baseline (k_eval=6, no TTA)",
+   "auc": 0.8378145976844632,
+   "delta": 0.0,
+   "passes": 1,
+   "views": [
+    "identity"
+   ],
+   "agg": "prob"
+  }
+ ],
+ "individual": {
+  "identity": 0.8378145976844632,
+  "croph90": 0.8373010402895803,
+  "croph80": 0.8392343044786238,
+  "croph70": 0.8375231482747011,
+  "unsharp": 0.8364469977111045
+ },
+ "greedy": {
+  "views": [
+   "identity",
+   "croph70",
+   "croph80"
+  ],
+  "auc": 0.8403722386544396,
+  "delta": 0.002557640969976349
+ }
+}

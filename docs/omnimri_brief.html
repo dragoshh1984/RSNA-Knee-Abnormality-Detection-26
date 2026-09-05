@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniMRI — brief</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --panel: #ffffff; --line: #e3ded4; --fg: #1c1a17; --dim: #6b665c;
+    --accent: #b0442a; --accent-soft: #f4e4de; --vision: #2f6f8f; --lang: #a8791f;
+    --vision-soft: #e2eef4; --lang-soft: #f7eeda;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16151a; --panel: #1e1d23; --line: #33313b; --fg: #e6e3dc; --dim: #97928a;
+      --accent: #e2765a; --accent-soft: #3a2620; --vision: #6fb4d6; --lang: #d9ab55;
+      --vision-soft: #1d2f38; --lang-soft: #332a17;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.65 ui-serif, Georgia, "Times New Roman", serif;
+    padding: 0 20px 80px;
+  }
+  .wrap { max-width: 780px; margin: 0 auto; }
+  header { padding: 56px 0 28px; border-bottom: 2px solid var(--fg); margin-bottom: 34px; }
+  .kicker {
+    font: 600 11px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .16em;
+    text-transform: uppercase; color: var(--accent); margin-bottom: 14px;
+  }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 10px; letter-spacing: -.01em; }
+  .sub { color: var(--dim); font-size: 15px; margin: 0; }
+  .sub a { color: var(--accent); }
+  h2 {
+    font: 600 12px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .15em;
+    text-transform: uppercase; color: var(--accent);
+    margin: 44px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line);
+  }
+  p { margin: 0 0 14px; }
+  .lead { font-size: 18px; }
+  strong { font-weight: 600; }
+  em.term { font-style: normal; font-weight: 600; color: var(--accent); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1px;
+           background: var(--line); border: 1px solid var(--line); border-radius: 8px;
+           overflow: hidden; margin: 22px 0; }
+  .stat { background: var(--panel); padding: 14px 12px; text-align: center; }
+  .stat b { display: block; font: 700 21px/1.2 ui-sans-serif, system-ui, sans-serif; }
+  .stat span { font: 500 10.5px/1.4 ui-sans-serif, system-ui, sans-serif; color: var(--dim);
+               text-transform: uppercase; letter-spacing: .07em; }
+  figure { margin: 26px 0; }
+  figcaption { font: 400 13px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--dim);
+               margin-top: 10px; }
+  svg { width: 100%; height: auto; display: block; }
+  svg text { font-family: ui-sans-serif, system-ui, sans-serif; }
+  table { width: 100%; border-collapse: collapse; margin: 18px 0;
+          font: 400 14.5px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line);
+           vertical-align: top; }
+  th { font-weight: 600; font-size: 11px; letter-spacing: .09em; text-transform: uppercase;
+       color: var(--dim); }
+  td:first-child { font-weight: 600; white-space: nowrap; }
+  ol.stages { list-style: none; counter-reset: s; padding: 0; margin: 18px 0; }
+  ol.stages li { counter-increment: s; position: relative; padding: 0 0 16px 46px; }
+  ol.stages li::before {
+    content: counter(s); position: absolute; left: 0; top: 1px;
+    width: 30px; height: 30px; border-radius: 50%; background: var(--accent-soft);
+    color: var(--accent); font: 700 15px/30px ui-sans-serif, system-ui, sans-serif;
+    text-align: center;
+  }
+  ol.stages b { display: block; }
+  .note { background: var(--panel); border-left: 3px solid var(--accent);
+          padding: 14px 18px; margin: 26px 0; border-radius: 0 6px 6px 0;
+          font-size: 15px; }
+  .note b { color: var(--accent); }
+  footer { margin-top: 50px; padding-top: 18px; border-top: 1px solid var(--line);
+           font: 400 13px/1.6 ui-sans-serif, system-ui, sans-serif; color: var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">Paper brief · arXiv 2508.17524v1 · 24 Aug 2025</div>
+  <h1>OmniMRI: a unified vision–language foundation model for generalist MRI interpretation</h1>
+  <p class="sub">He, Rofena, Feng, Liao, Zhou, Jang &amp; Liu — Martinos Center, Harvard Medical School / MGH Radiology.
+  PDF saved at <code>docs/2508.17524.pdf</code></p>
+</header>
+
+<h2>The problem</h2>
+<p class="lead">MRI is handled today by a <strong>chain of separate, narrow models</strong> — one for reconstruction,
+one for segmentation, one for detection, one for diagnosis, one for reporting — each tied to a single
+anatomy, scanner, or protocol. None of them read the <em class="term">text</em> radiologists actually work
+with. OmniMRI's claim is that all of it fits in <strong>one model</strong> driven by natural-language
+instructions.</p>
+
+<h2>What they built the model on</h2>
+<p>The contribution that took the most work is the corpus: 60 public MRI datasets curated and
+harmonised into one training set.</p>
+
+<div class="stats">
+  <div class="stat"><b>60</b><span>datasets</span></div>
+  <div class="stat"><b>47,917</b><span>patients</span></div>
+  <div class="stat"><b>224,194</b><span>volumes</span></div>
+  <div class="stat"><b>19.3 M</b><span>slices</span></div>
+</div>
+
+<p>Deliberately heterogeneous: North America 63%, Asia 20%, Europe 16%; Siemens/GE/Philips at 1.5 T and
+3 T; T1, T2, FLAIR, PD and diffusion, 2D and 3D. Anatomy is brain 25%, breast 16%, <strong>knee 12%</strong>,
+prostate 7%, rest other. Existing annotations skew to segmentation (54%), then diagnosis (20%),
+reconstruction (18%), detection (5.5%).</p>
+
+<p>They split it into three shapes, one per training stage: <strong>image-only</strong> data (self-supervised
+vision), <strong>paired image–text</strong> (alignment), and <strong>instruction–response</strong> pairs
+(multi-task tuning).</p>
+
+<h2>The trick for getting text</h2>
+<p>Most MRI volumes have no report attached. So they defined a <strong>hierarchical description template</strong>
+with five levels — modality/sequence parameters → visible anatomical structures → tissue signal
+characteristics → pathological findings → diagnostic impression. Levels 1, 4 and 5 can be pulled from
+DICOM headers and existing labels. Levels 2 and 3 (anatomy and tissue signal) are almost never annotated,
+so they <strong>synthesise them with a locally hosted Qwen-VL</strong> prompted to fill the template from the
+image — generative augmentation in the style of MAGPIE, run on a local server for privacy, with the rigid
+template constraining vocabulary so the outputs stay consistent.</p>
+
+<h2>The architecture</h2>
+
+<figure>
+<svg viewBox="0 0 720 300" role="img" aria-label="OmniMRI architecture: Swin vision encoder and text encoder feed interleaved tokens into an autoregressive Transformer with mixture-of-experts, which branches into a diffusion image decoder and a text decoder.">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g style="color: var(--dim)">
+  <!-- inputs -->
+  <rect x="18" y="14" width="150" height="34" rx="6" fill="var(--vision-soft)" stroke="var(--vision)"/>
+  <text x="93" y="35" text-anchor="middle" font-size="12.5" fill="var(--fg)">2D slice / 3D volume</text>
+  <rect x="392" y="14" width="150" height="34" rx="6" fill="var(--lang-soft)" stroke="var(--lang)"/>
+  <text x="467" y="35" text-anchor="middle" font-size="12.5" fill="var(--fg)">metadata · prompt · report</text>
+
+  <!-- encoders -->
+  <rect x="18" y="68" width="150" height="36" rx="6" fill="var(--panel)" stroke="var(--vision)" stroke-width="1.5"/>
+  <text x="93" y="85" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--vision)">Swin Transformer</text>
+  <text x="93" y="98" text-anchor="middle" font-size="11" fill="var(--dim)">vision encoder</text>
+  <rect x="392" y="68" width="150" height="36" rx="6" fill="var(--panel)" stroke="var(--lang)" stroke-width="1.5"/>
+  <text x="467" y="85" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--lang)">text tokenizer</text>
+  <text x="467" y="98" text-anchor="middle" font-size="11" fill="var(--dim)">lightweight encoder</text>
+
+  <line x1="93" y1="48" x2="93" y2="66" stroke="currentColor" marker-end="url(#ar)"/>
+  <line x1="467" y1="48" x2="467" y2="66" stroke="currentColor" marker-end="url(#ar)"/>
+
+  <!-- token strip -->
+  <g>
+    <rect x="200" y="124" width="20" height="16" rx="3" fill="var(--vision)"/>
+    <rect x="224" y="124" width="20" height="16" rx="3" fill="var(--vision)"/>
+    <rect x="248" y="124" width="20" height="16" rx="3" fill="var(--lang)"/>
+    <rect x="272" y="124" width="20" height="16" rx="3" fill="var(--vision)"/>
+    <rect x="296" y="124" width="20" height="16" rx="3" fill="var(--lang)"/>
+    <rect x="320" y="124" width="20" height="16" rx="3" fill="var(--lang)"/>
+    <text x="352" y="137" font-size="11.5" fill="var(--dim)">interleaved image + language tokens</text>
+  </g>
+  <path d="M93 106 L93 132 L196 132" fill="none" stroke="currentColor" marker-end="url(#ar)"/>
+  <path d="M467 106 L467 150 L280 150" fill="none" stroke="currentColor" opacity=".55"/>
+
+  <!-- backbone -->
+  <rect x="80" y="162" width="560" height="52" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5"/>
+  <text x="360" y="182" text-anchor="middle" font-size="13.5" font-weight="700" fill="var(--accent)">Unified autoregressive Transformer  ·  backbone adapted from Qwen2.5</text>
+  <text x="360" y="201" text-anchor="middle" font-size="12" fill="var(--fg)">multimodal self-attention  +  Mixture-of-Experts feed-forward</text>
+  <line x1="360" y1="152" x2="360" y2="160" stroke="currentColor" marker-end="url(#ar)"/>
+
+  <!-- decoders -->
+  <rect x="118" y="240" width="200" height="44" rx="6" fill="var(--panel)" stroke="var(--vision)" stroke-width="1.5"/>
+  <text x="218" y="258" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--vision)">Image decoder (diffusion)</text>
+  <text x="218" y="274" text-anchor="middle" font-size="11.5" fill="var(--dim)">reconstruction · segmentation</text>
+  <rect x="402" y="240" width="200" height="44" rx="6" fill="var(--panel)" stroke="var(--lang)" stroke-width="1.5"/>
+  <text x="502" y="258" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--lang)">Text decoder</text>
+  <text x="502" y="274" text-anchor="middle" font-size="11.5" fill="var(--dim)">detection · diagnosis · report</text>
+  <path d="M300 216 L300 230 L218 230 L218 238" fill="none" stroke="currentColor" marker-end="url(#ar)"/>
+  <path d="M420 216 L420 230 L502 230 L502 238" fill="none" stroke="currentColor" marker-end="url(#ar)"/>
+  </g>
+</svg>
+<figcaption>Both modalities become tokens in one sequence; one backbone reasons over them; two decoders branch
+off for pixel-level versus semantic-level outputs. Task is chosen by the instruction, not by the wiring.</figcaption>
+</figure>
+
+<table>
+  <tr><th>Component</th><th>Choice</th></tr>
+  <tr><td>Vision encoder</td><td>Swin Transformer — hierarchical spatial features, takes 2D slices or 3D volumes</td></tr>
+  <tr><td>Text encoder</td><td>Lightweight tokenizer/encoder over DICOM metadata, reports, and task prompts</td></tr>
+  <tr><td>Backbone</td><td>Autoregressive Transformer adapted from <strong>Qwen2.5</strong>, multimodal self-attention, <strong>Mixture-of-Experts</strong> FFN for parameter efficiency</td></tr>
+  <tr><td>Image decoder</td><td><strong>Diffusion-based</strong> generation head — reconstruction and segmentation masks</td></tr>
+  <tr><td>Text decoder</td><td>Autoregressive — labels, bounding boxes, free-text reports</td></tr>
+  <tr><td>Lineage</td><td>Design follows Janus-Pro, BLIP-3o, Bagel, Ming-Omni; adapted to volumetric MRI</td></tr>
+</table>
+
+<h2>How they train it</h2>
+<ol class="stages">
+  <li><b>Vision pretraining</b> — self-supervised on image-only data: masked modeling + contrastive learning,
+  plus contrast/plane recognition (T1/T2/PD, sagittal/coronal/axial).</li>
+  <li><b>Vision–language alignment &amp; multimodal pretraining</b> — image–text contrastive learning and
+  vision–language masked modeling on the paired data, so the two token types share a space.</li>
+  <li><b>Multi-task instruction tuning</b> — every task recast as instruction → response, emitting typed
+  outputs via special tokens (<code>&lt;img&gt;</code>, <code>&lt;seg&gt;</code>, <code>&lt;bbox&gt;</code>,
+  <code>&lt;response&gt;</code>). One model, five task families, switched by prompt.</li>
+</ol>
+
+<div class="note">
+  <b>Caveat worth knowing.</b> This 6-page preprint is a <strong>framework and data paper</strong>. It ends at
+  the architecture description — there is no experiments section, no benchmark table, no ablation. The
+  abstract only claims <em>qualitative</em> demonstrations. Treat the capability list as a design intent that
+  has not yet been measured against task-specific baselines.
+</div>
+
+<h2>Why it's relevant here</h2>
+<p>Two direct connections to the RSNA knee work in this repo. First, <strong>knee is 12% of their corpus</strong>,
+so a released OmniMRI checkpoint would be a domain-matched encoder — far closer than the ImageNet-trained
+DINOv2 the current baseline adapts. Second, their core data trick is the same one the baseline uses:
+<strong>a structured template plus an LLM reading the images/reports to manufacture supervision</strong> that
+doesn't exist in the labels. The baseline does it for 12 findings from report text; OmniMRI does it for
+anatomy and tissue-signal descriptions from pixels. Same idea, wider scope.</p>
+
+<footer>
+  Source: arXiv:2508.17524v1 [cs.CV], 24 Aug 2025 · local copy <code>docs/2508.17524.pdf</code><br>
+  Figure redrawn from the paper's Figure 1B/1C. Numbers quoted from §2.1 and §3.
+</footer>
+
+</div>
+</body>
+</html>

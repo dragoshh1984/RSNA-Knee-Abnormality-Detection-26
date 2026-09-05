@@ -1,0 +1,12 @@
+{
+ "r224": {
+  "best_epoch": 8,
+  "best_holdout": 0.793896936286487,
+  "n_holdout": 881
+ },
+ "r336": {
+  "best_epoch": 8,
+  "best_holdout": 0.801508016167646,
+  "n_holdout": 881
+ }
+}

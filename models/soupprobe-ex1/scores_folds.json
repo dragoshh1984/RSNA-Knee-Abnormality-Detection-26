@@ -1,0 +1,30 @@
+{
+ "cv_mean": 0.8365790785074368,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold0": 0.8365790785074368
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8365790785074368,
+   "best_epoch": 17,
+   "n_holdout": 881
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": 12,
+ "seed": 2027,
+ "wall_time_s": 1607,
+ "variant": {
+  "design": "v2",
+  "backbone": "vit_small_patch14_dinov2.lvd142m",
+  "meta": true,
+  "k_train": 4,
+  "k_eval": 6,
+  "batch": 4,
+  "unfreeze_last": 6,
+  "patience": 10
+ }
+}

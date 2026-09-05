@@ -1,0 +1,15 @@
+{
+ "train": null,
+ "cv_overall": 0.8014,
+ "cv_per_fold": {
+  "fold0_holdout_r336": 0.8014,
+  "fold0_holdout_r224": 0.7922
+ },
+ "cv_per_label": null,
+ "hard": null,
+ "typical": null,
+ "annot_r336": 0.7669,
+ "annot_r224": 0.7825,
+ "n_annot_in_holdout": 11,
+ "note": "holdout = fold 0 of cache/folds_k5_reporthash.csv (881 studies), scored vs derived labels"
+}

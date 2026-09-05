@@ -1,0 +1,48 @@
+{
+ "cv_mean": 0.8570302469069792,
+ "cv_sd": 0.009115969674301727,
+ "per_fold": {
+  "fold0": 0.8479142772326774,
+  "fold2": 0.8661462165812809
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8479142772326774,
+   "best_epoch": 18,
+   "n_holdout": 881
+  },
+  {
+   "fold": 2,
+   "best_holdout": 0.8661462165812809,
+   "best_epoch": 19,
+   "n_holdout": 937
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": 12,
+ "seed": 2026,
+ "wall_time_s": 10397,
+ "variant": {
+  "design": "v2",
+  "backbone": "vit_base_patch14_dinov2.lvd142m",
+  "meta": true,
+  "k_train": 4,
+  "text_emb": null,
+  "text_lambda": null,
+  "shuffle_text": false,
+  "k_eval": 6,
+  "batch": 4,
+  "unfreeze_last": 6,
+  "lora_r": 0,
+  "lora_alpha": 32.0,
+  "lora_dora": false,
+  "lora_rslora": true,
+  "lora_lr_ratio": 16.0,
+  "lora_targets": "qkv,proj,fc1,fc2",
+  "mirror_p": 0.0,
+  "label_q": 4,
+  "patience": 10
+ }
+}

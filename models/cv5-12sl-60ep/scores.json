@@ -1,0 +1,33 @@
+{
+ "train": null,
+ "cv_overall": 0.8424432042298262,
+ "cv_sd": 0.00929969873663832,
+ "oof_pooled_rank": 0.8421204487398818,
+ "oof_pooled_raw": 0.8377728069640514,
+ "cv_per_fold": {
+  "fold0": 0.8390186615982261,
+  "fold1": 0.8324760924174348,
+  "fold2": 0.8595860979525058,
+  "fold3": 0.837370987212431,
+  "fold4": 0.8437641819685336
+ },
+ "cv_per_label": {
+  "ACL": 0.8394650947607771,
+  "MCL": 0.8029333225353243,
+  "Medial Meniscus": 0.8599645074357398,
+  "Lateral Meniscus": 0.7954184137943442,
+  "Medial OA": 0.8698183791510008,
+  "Lateral OA": 0.8183785248704014,
+  "PF OA": 0.8150307383781815,
+  "Effusion": 0.8482562131107958,
+  "Synovitis": 0.8689694207664228,
+  "Baker's": 0.8748985564272189,
+  "Contusion": 0.8389539444755356,
+  "Fracture": 0.8733582691728408
+ },
+ "hard": 0.6334832669013045,
+ "typical": 0.8590167924831316,
+ "n_holdout": 4407,
+ "n_hard": 441,
+ "coverage": "TRUE OOF over all 4407 studies, 5 folds, each study predicted by the model that did not train on it"
+}

@@ -1,0 +1,18 @@
+{
+ "id": "dragoshh1984/rsna-knee-radiov4h",
+ "title": "rsna knee radiov4h",
+ "code_file": "rsna-knee-radiov4h.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": false,
+ "machine_shape": "NvidiaTeslaT4",
+ "dataset_sources": [
+  "dragoshh1984/rsna-knee-radiov4h-weights",
+  "dragoshh1984/rsna-knee-code"
+ ],
+ "competition_sources": [
+  "rsna-knee-abnormality-detection"
+ ]
+}

@@ -1,0 +1,52 @@
+{
+ "fold": 0,
+ "n_holdout": 881,
+ "baseline": 0.8504894417199464,
+ "tricks": [
+  {
+   "label": "1. k_eval 10",
+   "auc": 0.8516087020839159,
+   "delta": 0.0011192603639694765,
+   "passes": 1,
+   "views": [
+    "k10"
+   ],
+   "agg": "prob"
+  },
+  {
+   "label": "8. affine shift",
+   "auc": 0.8511042682828256,
+   "delta": 0.0006148265628791449,
+   "passes": 2,
+   "views": [
+    "identity",
+    "shift"
+   ],
+   "agg": "rank"
+  },
+  {
+   "label": "baseline (k_eval=6, no TTA)",
+   "auc": 0.8504894417199464,
+   "delta": 0.0,
+   "passes": 1,
+   "views": [
+    "identity"
+   ],
+   "agg": "prob"
+  }
+ ],
+ "individual": {
+  "identity": 0.8504894417199464,
+  "k10": 0.8516087020839159,
+  "shift": 0.8487953707259658
+ },
+ "greedy": {
+  "views": [
+   "identity",
+   "k10",
+   "shift"
+  ],
+  "auc": 0.8524660306639839,
+  "delta": 0.001976588944037405
+ }
+}

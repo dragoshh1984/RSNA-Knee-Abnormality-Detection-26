@@ -1,0 +1,23 @@
+{
+ "campaign": "baseline-repro",
+ "note": "kernel training arm at the SHIPPED-WEIGHTS config (12 slices/slot), r224 vs r336",
+ "source": "scripts/run_baseline_train_12sl.py",
+ "slices_per_slot": 12,
+ "n_group": 4,
+ "group": 3,
+ "img_cache": 336,
+ "configs": [
+  "r224",
+  "r336"
+ ],
+ "epochs": 10,
+ "seed": 2026,
+ "overrides_vs_notebook": {
+  "N_GROUP_MAX": "1->4",
+  "CACHE_BUDGET_MAX_GB": "24->48"
+ },
+ "labels": "report_labels_v2 (LLM) for 4406/4407, lexicon for 1",
+ "split": "report-text md5 %5, fold 0 held out (= kernel's rule)",
+ "caveat": "both arms still improving at epoch 10 -> horizon-limited; members used 20-60 epochs",
+ "wall_time_s": 719
+}

@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSNA Knee — status</title>
+<style>
+ :root{--bg:#fbfaf8;--panel:#fff;--line:#e4e0d8;--fg:#1b1a18;--dim:#6d6862;
+       --accent:#a8412a;--good:#2f7d54;--bad:#b3402f;--warn:#9a7112;--flat:#7a756e}
+ @media(prefers-color-scheme:dark){:root{--bg:#15151a;--panel:#1d1d24;--line:#32323c;
+       --fg:#e6e3dd;--dim:#948f88;--accent:#e07a5f;--good:#5fb083;--bad:#e0685a;
+       --warn:#d6a640;--flat:#8b867f}}
+ *{box-sizing:border-box}
+ body{margin:0;background:var(--bg);color:var(--fg);padding:0 20px 70px;
+      font:15px/1.6 ui-serif,Georgia,serif}
+ .wrap{max-width:960px;margin:0 auto}
+ header{padding:44px 0 20px;border-bottom:2px solid var(--fg);margin-bottom:8px}
+ h1{font-size:29px;margin:0 0 6px;letter-spacing:-.01em}
+ .sub{color:var(--dim);font-size:14px;margin:0}
+ h2{font:600 11px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.15em;
+    text-transform:uppercase;color:var(--accent);margin:38px 0 12px;
+    padding-bottom:7px;border-bottom:1px solid var(--line)}
+ p{margin:0 0 12px}
+ table{width:100%;border-collapse:collapse;margin:12px 0 6px;
+       font:13.5px/1.45 ui-sans-serif,system-ui,sans-serif}
+ th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
+ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2),
+ th:nth-child(3),td:nth-child(3){text-align:left}
+ th{font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);font-weight:600}
+ tr.ref td{background:color-mix(in srgb,var(--accent) 9%,transparent);font-weight:600}
+ tr.win td{background:color-mix(in srgb,var(--good) 13%,transparent)}
+ tr.run td{background:color-mix(in srgb,var(--warn) 12%,transparent)}
+ .good{color:var(--good);font-weight:600}.bad{color:var(--bad);font-weight:600}
+ .flat{color:var(--flat)}.warn{color:var(--warn);font-weight:600}
+ code{font:12px ui-monospace,monospace;color:var(--accent)}
+ .note{background:var(--panel);border-left:3px solid var(--accent);padding:12px 16px;
+       margin:18px 0;border-radius:0 6px 6px 0;font-size:14px}
+ .bug{border-left-color:var(--bad)}
+ .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;
+      background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:18px 0}
+ .kpi div{background:var(--panel);padding:13px 10px;text-align:center}
+ .kpi b{display:block;font:700 21px/1.2 ui-sans-serif,system-ui,sans-serif}
+ .kpi span{font:500 10px/1.4 ui-sans-serif,system-ui,sans-serif;color:var(--dim);
+           text-transform:uppercase;letter-spacing:.07em}
+ .legend{font-size:13px;color:var(--dim);margin:6px 0 0}
+ footer{margin-top:44px;padding-top:16px;border-top:1px solid var(--line);
+        font:13px ui-sans-serif,system-ui,sans-serif;color:var(--dim)}
+</style>
+</head>
+<body><div class="wrap">
+
+<header>
+  <h1>RSNA Knee — status</h1>
+  <p class="sub">2026-08-16, 13:55 · ensemble scored 0.895 · dual-stage: two measurement bugs found and fixed, input-path hypothesis under test</p>
+</header>
+
+<div class="kpi">
+  <div><b>0.895</b><span>public LB (best)</span></div>
+  <div><b>0.8530</b><span>best OOF (blend)</span></div>
+  <div><b>0.8424</b><span>baseline CV</span></div>
+  <div><b>0.8325</b><span>baseline fold 1</span></div>
+  <div><b>&gt;0.84</b><span>fold-1 target</span></div>
+</div>
+
+<h2>1 · Kaggle — the ensemble is our best submission</h2>
+<table>
+<tr><th>ref</th><th>what</th><th>local</th><th>public LB</th></tr>
+<tr class="win"><td>55543624</td><td>4-system ensemble, 20 members, equal weight</td><td>OOF 0.8530</td><td><b>0.895</b></td></tr>
+<tr><td>55513035</td><td>ours + pilkwang package, 50/50 by system</td><td>OOF 0.8496</td><td>0.894</td></tr>
+<tr><td>55513030</td><td>ours, 5-fold rank mean</td><td>CV 0.8424</td><td>0.894</td></tr>
+</table>
+<p>+0.001 over the previous best. Honestly: the leaderboard reports three decimals, so a
++0.0109 OOF gain surfacing as +0.001 is at the edge of what the score can resolve — a move in
+the right direction, not a demonstrated one. Needed three separate decodes of the hidden test
+(336px/12sl, 336px/18sl, 448px/12sl), built one at a time and freed between, since all three
+resident would be ~43 GB against Kaggle's ~29 GB host RAM.</p>
+
+<h2>2 · The slicing question — baseline vs our formulation</h2>
+<p>This is now the centre of the investigation, so it is worth stating plainly. One MRI series is
+~30 ordered slices; the joint occupies the middle ~19.</p>
+<table>
+<tr><th></th><th>baseline <code>cv5-12sl-60ep</code></th><th>dual-stage</th></tr>
+<tr><td>cached per slot</td><td>12</td><td>24</td></tr>
+<tr><td>fed to the encoder</td><td><b>3 slices</b>, as the 3 colour channels</td><td><b>12 slices</b>, as 12 channels</td></tr>
+<tr><td>encoder's first layer</td><td>pretrained, <b>untouched</b></td><td>pretrained conv <b>tiled 3→12, scaled ×0.25</b></td></tr>
+<tr><td>views per study</td><td>4 groups; 1 random per step, all 4 averaged at eval</td><td>1 window</td></tr>
+<tr><td>slice augmentation</td><td>which of the 4 groups is drawn</td><td>was 2 reachable windows; now ±1 per position</td></tr>
+<tr><td>duplicate slices</td><td>4.2% of series</td><td>was ~70%; now none</td></tr>
+</table>
+<p class="legend">The encoder is pretrained on 3-channel images. The baseline gives it exactly
+that. The dual-stage widens its first filter to 12 inputs and quarters its strength — and that is
+the row the evidence now points at.</p>
+
+<h2>3 · Two measurement bugs found today</h2>
+<div class="note bug">
+<b>fp16 range in evaluation — invalidates every dual-stage number below.</b> Once the trunk had
+trained, the eval forward produced <b>500–700 non-finite logits per epoch (~6% of values)</b>,
+substituted with 0.5. Parameters, gradients and BN statistics were all finite throughout, which is
+why the first two diagnoses missed it: this is fp16 <em>range</em>, not divergence. Forcing fp32
+evaluation takes it to <b>zero</b>. Comparisons between arms remain meaningful (all were corrupted
+alike) but no absolute number from them is trustworthy.
+</div>
+<div class="note bug">
+<b>The 24-slice cache was mostly padding.</b> <code>read_slot</code> repeats the last index when the
+band holds fewer distinct slices than requested. Measured over the corpus, the median slot-image has
+<b>19 of 24 distinct</b> (mean 19.6, min 7; only 30% have all 24) — so the trunk was fed ~3
+duplicates of one edge slice per 12, with the count varying per study, i.e. a nuisance variable
+tracking acquisition protocol. Compounding it, the old sampler could reach <b>exactly two windows</b>
+(even indices or odd). Now: sample over distinct slices only, with per-position jitter →
+<b>297 distinct windows in 300 draws</b>, and half the bytes read.
+</div>
+
+<h2>4 · Everything measured, by formulation and slicing</h2>
+<table>
+<tr><th>run</th><th>encoder / what trains</th><th>slicing</th><th>fold 1</th><th>eval</th></tr>
+<tr class="ref"><td>cv5-12sl-60ep</td><td>DINOv2-S, last 6 of 12 blocks</td><td>3 slices as RGB, 4 groups averaged</td><td><b>0.8325</b></td><td>clean</td></tr>
+<tr class="run"><td>s1fix-distinct</td><td>EffNet-B3, full ft</td><td>12ch inflated, <b>distinct + jitter</b></td><td class="warn">0.7630 @ep23</td><td>fp32</td></tr>
+<tr><td>s1reg-erase025</td><td>+ coarse dropout 0.25</td><td>12ch inflated, stride-2</td><td>0.7541</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>s1reg-headdrop02</td><td>+ head dropout 0.2</td><td>12ch inflated, stride-2</td><td>0.7518</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>s1reg-wd010</td><td>+ weight decay 0.10</td><td>12ch inflated, stride-2</td><td>0.7507</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>stage1-BN (control)</td><td>EffNet-B3, full ft, affine aug</td><td>12ch inflated, stride-2</td><td>0.7501</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>stage1-BN-noaug</td><td>EffNet-B3, no affine aug</td><td>12ch inflated, stride-2</td><td>0.7403</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>s1reg-freeze6</td><td>B3, blocks[0:6] frozen</td><td>12ch inflated, stride-2</td><td class="bad">0.7349</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>s1bb-dino-frozen</td><td>DINOv2-S, <b>frozen</b></td><td>12ch inflated, stride-2</td><td class="bad">0.7256</td><td class="bad">~6% corrupt</td></tr>
+<tr><td>s1bb-dino-ft</td><td>DINOv2-S, full ft</td><td>12ch inflated, stride-2</td><td class="bad">0.7219</td><td class="bad">~6% corrupt</td></tr>
+</table>
+<p class="legend">Full 5-fold numbers exist only for <b>cv5-12sl-60ep</b> (CV 0.8424 ± 0.0093) and
+<b>stage1-BN-noaug</b> (CV 0.7538 ± 0.0099). Everything else is a fold-1 screen — deliberate, since
+we are chasing 0.086 and arms are paired on the same fold, but <b>no screen result is registered or
+claimed</b>; a winner earns 5 folds first.</p>
+
+<h2>5 · Queued — the input-path test</h2>
+<table>
+<tr><th>#</th><th>run</th><th>encoder / what trains</th><th>slicing</th><th>what it decides</th></tr>
+<tr class="run"><td>1 ▸</td><td>s1fix-distinct</td><td>EffNet-B3, full ft</td><td>12ch inflated, distinct + jitter</td><td>does the sampling fix pay</td></tr>
+<tr><td>2</td><td>s1fix-ctrl-fp32eval</td><td>EffNet-B3, full ft</td><td>12ch inflated, stride-2</td><td>clean reference for all of the above</td></tr>
+<tr><td>3</td><td><b>s1fix-groups3</b></td><td>EffNet-B3, full ft</td><td><b>3 slices, unmodified stem</b></td><td>baseline slicing on our formulation</td></tr>
+<tr><td>4–5</td><td>s1bb-convnext-frozen / -ft</td><td>ConvNeXt-T</td><td>12ch inflated</td><td>third encoder family</td></tr>
+<tr><td>6</td><td><b>s1fix-dino-groups3</b></td><td><b>DINOv2-S, full ft</b></td><td><b>3 slices, unmodified stem</b></td><td><b>the decisive arm</b></td></tr>
+<tr><td>7</td><td>s1fix-dino-groups3-frozen</td><td>DINOv2-S, frozen</td><td>3 slices, unmodified stem</td><td>cheapest version of #6</td></tr>
+</table>
+<div class="note">
+<b>Why #6 decides it.</b> It matches the baseline on <em>encoder</em> and on <em>slicing</em>,
+differing only in our formulation — six unshared stems, slot attention, per-modality heads. At group
+size 3 the stem inflation is a no-op (<code>reps=1</code>, scale 3/3), verified bit-identical to the
+pretrained kernel, so the input perturbation is gone entirely. Land near 0.83 and the input path was
+the whole story. Land at ~0.72 like the 12-slice DINOv2 arms and the formulation itself is what costs
+us — which would be the more important finding.
+</div>
+
+<h2>6 · What the failed hypotheses ruled out</h2>
+<p><b>Not regularisation.</b> Four arms — coarse dropout, head dropout, weight decay, capacity
+freeze — spanned −0.0152 to +0.0040 against an 0.086 gap. Best was inside noise.</p>
+<p><b>Not encoder quality.</b> Both DINOv2 arms, using the <em>same encoder the baseline reaches
+0.8424 with</em>, landed ~0.72 — and freezing versus fine-tuning made no difference (0.7256 vs
+0.7219). Whatever is wrong is upstream of the encoder.</p>
+<p><b>Not capacity.</b> Freezing 64% of the trunk made it <em>worse</em>. Adding capacity (six
+independent backbones) was considered and rejected: the shared trunk currently trains on all 20,130
+slot-images, while six trunks would see 4,119 / 4,210 / 4,343 / 2,760 / 2,827 / 1,871 each.</p>
+
+<h2>7 · Process failures worth recording</h2>
+<p>Two chained queues <b>deadlocked</b> because <code>pgrep -f "train_dualstage_folds.py"</code>
+matched the waiting shell's own command line. A third relaunch produced <b>two copies of one run on
+the GPU writing to the same directory</b> — the "verify kills before relaunch" failure the contract
+names explicitly — costing ~55 min of idle GPU and one discarded output. Queues now wait on a
+specific PID, which cannot self-match.</p>
+
+<h2>8 · Open, deferred by agreement</h2>
+<p><b>Text is not a feature anywhere.</b> Reports contribute exactly 12 labels + 12 confidences.
+<code>Report</code> is absent at test time, so text can only be a training-time signal dropped at
+inference. Before building anything: embed the reports, linear-probe to the 58 gold studies, compare
+against the <b>0.870</b> the 12 labels already achieve. If it does not beat that, the compression is
+lossless for our purposes. A Qwen embedder is the right family (nine languages) but the target would
+need per-language centring first — raw sentence embeddings encode institution and dictation style far
+more strongly than pathology.</p>
+<p><b>The 0.004 gate was mis-specified.</b> Calibrated as ~2× single-fold noise, applied to a 5-fold
+paired mean whose standard error is ~0.0004. V4 was 5/5 folds positive at Nadeau–Bengio p=0.014 and
+still read "inconclusive".</p>
+
+<footer>
+Generated 2026-08-16 13:55 · sources <code>LEADERBOARD.md</code>, <code>EXPERIMENTS.md</code>,
+<code>models/*/scores*.json</code>, <code>docs/VARIANTS_round1.md</code>,
+<code>NEXT_STEPS_dualstage.md</code> · eval explorer <code>localhost:8871/eval_dashboard/</code>
+</footer>
+
+</div></body></html>

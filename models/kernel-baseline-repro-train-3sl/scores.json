@@ -1,0 +1,40 @@
+{
+ "train": null,
+ "cv_overall": 0.801508016167646,
+ "cv_per_fold": {
+  "fold0": 0.801508016167646
+ },
+ "cv_per_label": {
+  "ACL": 0.7809523809523811,
+  "MCL": 0.7278758159215403,
+  "Medial Meniscus": 0.7857452809720112,
+  "Lateral Meniscus": 0.771589868782423,
+  "Medial OA": 0.8187279151943463,
+  "Lateral OA": 0.7823015939951083,
+  "PF OA": 0.7672312299907054,
+  "Effusion": 0.8210739779364049,
+  "Synovitis": 0.8454531895853752,
+  "Baker's": 0.8501496847348063,
+  "Contusion": 0.7979491097138156,
+  "Fracture": 0.8690461462328343
+ },
+ "hard": 0.5958391912131756,
+ "typical": 0.8161745345894443,
+ "n_holdout": 881,
+ "n_hard": 79,
+ "registered_config": "r336",
+ "all_configs": {
+  "r224": {
+   "best_epoch": 8,
+   "best_holdout": 0.793896936286487,
+   "n_holdout": 881
+  },
+  "r336": {
+   "best_epoch": 8,
+   "best_holdout": 0.801508016167646,
+   "n_holdout": 881
+  }
+ },
+ "note": "same-seed re-run: r224 0.7922->0.7939, r336 0.8014->0.8015 (GPU nondeterminism)",
+ "coverage": "single-fold holdout (fold 0 only) \u2014 NOT OOF, NOT CV"
+}

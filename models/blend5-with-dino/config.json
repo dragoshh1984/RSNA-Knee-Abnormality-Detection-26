@@ -1,0 +1,16 @@
+{
+ "campaign": "blends",
+ "note": "rank-mean of 5 systems, ranked within (fold,label). Members: cv5-12sl-60ep, v4-slotdrop015-12sl, v1b-density-18sl-band0208, v2-res448-12sl, v2-dino-frozen6.",
+ "img": null,
+ "slices_per_slot": null,
+ "epochs": null,
+ "seed": 2026,
+ "design": "rank-mean blend",
+ "members": [
+  "cv5-12sl-60ep",
+  "v4-slotdrop015-12sl",
+  "v1b-density-18sl-band0208",
+  "v2-res448-12sl",
+  "v2-dino-frozen6"
+ ]
+}

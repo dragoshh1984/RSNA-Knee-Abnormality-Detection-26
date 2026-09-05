@@ -1,0 +1,33 @@
+{
+ "cv_mean": 0.8447876555178672,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold1": 0.8447876555178672
+ },
+ "per_fold_detail": [
+  {
+   "fold": 1,
+   "best_holdout": 0.8447876555178672,
+   "best_epoch": 17,
+   "n_holdout": 834
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": 12,
+ "seed": 2026,
+ "wall_time_s": 4981,
+ "variant": {
+  "design": "v2",
+  "backbone": "vit_base_patch14_dinov2.lvd142m",
+  "meta": true,
+  "k_train": 4,
+  "text_emb": "cache/report_emb_qwen3-0.6b",
+  "text_lambda": 0.05,
+  "shuffle_text": false,
+  "k_eval": 6,
+  "batch": 4,
+  "unfreeze_last": 6,
+  "patience": 10
+ }
+}

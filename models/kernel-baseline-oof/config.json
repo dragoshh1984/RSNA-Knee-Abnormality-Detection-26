@@ -1,0 +1,10 @@
+{
+ "campaign": "baseline",
+ "note": "pilkwang rsna-knee-baseline-v1: 20-member OOF (rank-avg), dinov2-small 336px 12sl, LLM labels",
+ "source": "kaggle dataset pilkwang/rsna-knee-weights oof.npz",
+ "members": 20,
+ "img": 336,
+ "slices": 12,
+ "pool": "cls_mean",
+ "labels": "report_labels_v2 (LLM)"
+}

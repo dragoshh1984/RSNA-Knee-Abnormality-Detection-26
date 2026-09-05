@@ -1,0 +1,20 @@
+{
+ "campaign": "variants-r1",
+ "note": "V1b density: 18sl @ V0's band 0.20-0.80 \u2014 pure single-factor test vs V0 (12->18 slices). Swapped off the wide band after V1a measured it at -0.0134.",
+ "img": 336,
+ "slices_per_slot": 18,
+ "epochs": 60,
+ "seed": 2026,
+ "band": [
+  0.2,
+  0.8
+ ],
+ "cache_img": 336,
+ "erase_p": 0.0,
+ "slot_drop_p": 0.0,
+ "erase_holes": null,
+ "erase_h": null,
+ "erase_w": null,
+ "n_group": 6,
+ "group": 3
+}

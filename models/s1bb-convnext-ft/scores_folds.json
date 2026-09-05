@@ -1,0 +1,40 @@
+{
+ "cv_mean": 0.7792630851297475,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold1": 0.7792630851297475
+ },
+ "per_fold_detail": [
+  {
+   "fold": 1,
+   "best_holdout": 0.7792630851297475,
+   "best_epoch": 19,
+   "n_holdout": 834,
+   "n_train": 3573
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": 12,
+ "seed": 2026,
+ "wall_time_s": 2336,
+ "variant": {
+  "affine_aug": true,
+  "backbone": "convnext_tiny.fb_in22k_ft_in1k",
+  "freeze_trunk": false,
+  "slice_mode": "block",
+  "group_size": 3,
+  "distinct_sampling": false,
+  "slice_jit": 1.0,
+  "head_dropout": 0.0,
+  "freeze_blocks": 0,
+  "weight_decay": 0.02,
+  "erase_p": 0.0,
+  "slot_drop_p": 0.2,
+  "stage": 1,
+  "norm": "bn",
+  "arm": "post",
+  "ctx": "off",
+  "k_cache": 24
+ }
+}

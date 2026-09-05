@@ -1,0 +1,38 @@
+# ---- environment / caches ----
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+uv.lock
+
+# ---- data (symlink to the 247 GB Kaggle mount) ----
+data
+
+# ---- heavy artifacts: never in git ----
+cache/
+*.pt
+*.pth
+*.npz
+*.npy
+*.zip
+*.pdf
+
+# ---- run outputs ----
+outputs/*
+# ...but the Kaggle submission entrypoints ARE the deliverable:
+!outputs/kaggle_submission/
+outputs/kaggle_submission/*
+!outputs/kaggle_submission/notebook_*/
+!outputs/kaggle_submission/code_dataset/
+outputs/kaggle_submission/code_dataset/*
+!outputs/kaggle_submission/code_dataset/*.md
+!outputs/kaggle_submission/code_dataset/*.json
+
+# ---- models/: keep run metadata, drop weights & prediction dumps ----
+models/**/*.csv
+models/repr-compare/
+eval_dashboard/manifest.json
+
+# ---- logs & transient state ----
+*.log
+.claude/scheduled_tasks.lock

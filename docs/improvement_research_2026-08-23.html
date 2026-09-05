@@ -1,0 +1,236 @@
+<title>Where the Next Gain Lives</title>
+<style>
+:root{--bg:#fbfaf8;--fg:#1c1b1a;--mut:#6b6660;--line:#e0dcd6;--card:#fff;--acc:#8a4b2a;--good:#2f6b3f;--bad:#9b3232;--warn:#8a6d1f;--code:#f2efe9}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#16151a;--fg:#e8e5e0;--mut:#9b958c;--line:#2e2c33;--card:#1e1d23;--acc:#d99a6c;--good:#7fbf8f;--bad:#e08b8b;--warn:#d9bf72;--code:#232128}}
+:root[data-theme="dark"]{--bg:#16151a;--fg:#e8e5e0;--mut:#9b958c;--line:#2e2c33;--card:#1e1d23;--acc:#d99a6c;--good:#7fbf8f;--bad:#e08b8b;--warn:#d9bf72;--code:#232128}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;margin:0;padding:0}
+.wrap{max-width:940px;margin:0 auto;padding:48px 24px 96px}
+h1{font-size:2rem;line-height:1.2;margin:0 0 6px;letter-spacing:-.02em}
+.sub{color:var(--mut);margin:0 0 36px;font-size:1.02rem}
+h2{font-size:1.32rem;margin:52px 0 14px;padding-bottom:8px;border-bottom:2px solid var(--line);letter-spacing:-.01em}
+h3{font-size:1.06rem;margin:30px 0 8px;color:var(--acc)}
+p{margin:0 0 14px}
+.lede{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;padding:18px 20px;margin:0 0 28px}
+.lede p:last-child{margin-bottom:0}
+table{border-collapse:collapse;width:100%;margin:14px 0 20px;font-size:.9rem;display:block;overflow-x:auto;white-space:nowrap}
+th,td{padding:8px 11px;text-align:left;border-bottom:1px solid var(--line)}
+th{font-weight:650;color:var(--mut);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.good{color:var(--good);font-weight:600}.bad{color:var(--bad);font-weight:600}.warn{color:var(--warn);font-weight:600}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font:.87em ui-monospace,SFMono-Regular,Menlo,monospace}
+.idea{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin:0 0 14px}
+.idea h4{margin:0 0 6px;font-size:1rem;display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+.rank{background:var(--acc);color:#fff;border-radius:5px;padding:1px 8px;font-size:.8rem;font-weight:700;flex:none}
+.idea p{margin:0 0 8px;font-size:.93rem}
+.idea p:last-child{margin-bottom:0}
+.tag{display:inline-block;font-size:.71rem;text-transform:uppercase;letter-spacing:.05em;padding:2px 7px;border-radius:4px;border:1px solid var(--line);color:var(--mut);font-weight:600}
+.t-var{border-color:var(--good);color:var(--good)}.t-div{border-color:var(--bad);color:var(--bad)}.t-arch{border-color:var(--acc);color:var(--acc)}
+.meta{color:var(--mut);font-size:.83rem;margin-top:8px!important}
+ul{margin:0 0 14px;padding-left:22px}li{margin-bottom:5px}
+a{color:var(--acc)}
+.note{border-left:3px solid var(--warn);padding:10px 14px;background:var(--card);border-radius:0 6px 6px 0;margin:14px 0;font-size:.92rem}
+.kill{border-left-color:var(--bad)}
+hr{border:0;border-top:1px solid var(--line);margin:40px 0}
+</style>
+
+<div class="wrap">
+<h1>Where the Next Gain Lives</h1>
+<p class="sub">Five research rounds + local diagnostics · RSNA Knee 2026 · 2026-08-23</p>
+
+<div class="lede">
+<p><strong>The short version.</strong> Our model reads all 12 findings off a single pooled vector, and it shows: the predictions are far more correlated with each other than the real labels are, on every single label pair. That is a structural bottleneck we can measure, and it is the most promising thing to fix.</p>
+<p>Separately, the research converges hard on one rule that matches what we already measured — <strong>techniques that denoise one model transfer to the leaderboard; techniques that combine different models do not.</strong> That single distinction sorts almost every idea below.</p>
+</div>
+
+<h2>1. What the local numbers say</h2>
+
+<h3>The headroom is concentrated, and it is lateral</h3>
+<table>
+<tr><th>label</th><th class="n">OOF AUC</th><th class="n">prevalence</th></tr>
+<tr><td>PF OA</td><td class="n bad">0.8097</td><td class="n">0.451</td></tr>
+<tr><td>Lateral OA</td><td class="n bad">0.8153</td><td class="n">0.246</td></tr>
+<tr><td>MCL</td><td class="n bad">0.8243</td><td class="n">0.172</td></tr>
+<tr><td>Lateral Meniscus</td><td class="n bad">0.8338</td><td class="n">0.253</td></tr>
+<tr><td>Effusion</td><td class="n">0.8407</td><td class="n">0.602</td></tr>
+<tr><td>ACL</td><td class="n">0.8452</td><td class="n">0.276</td></tr>
+<tr><td>Contusion</td><td class="n">0.8584</td><td class="n">0.290</td></tr>
+<tr><td>Synovitis</td><td class="n">0.8689</td><td class="n">0.134</td></tr>
+<tr><td>Medial OA</td><td class="n good">0.8730</td><td class="n">0.366</td></tr>
+<tr><td>Fracture</td><td class="n good">0.8830</td><td class="n">0.071</td></tr>
+<tr><td>Baker's</td><td class="n good">0.8854</td><td class="n">0.252</td></tr>
+<tr><td>Medial Meniscus</td><td class="n good">0.9002</td><td class="n">0.531</td></tr>
+</table>
+<p>Medial beats lateral on both paired structures: meniscus <strong>0.9002 vs 0.8338</strong>, OA <strong>0.8730 vs 0.8153</strong>. The side information is present — among studies with pathology on exactly one side, medial-vs-lateral discrimination is 0.894 (meniscus) and 0.798 (OA). So the model is not blind to side; the rarer side is being pulled toward the commoner one.</p>
+
+<h3 id="collapse">The finding that matters most: the outputs collapse</h3>
+<table>
+<tr><th>pair</th><th class="n">true corr</th><th class="n">pred corr</th><th class="n">excess</th></tr>
+<tr><td>Effusion / Synovitis</td><td class="n">0.273</td><td class="n">0.811</td><td class="n bad">+0.538</td></tr>
+<tr><td>Lateral OA / PF OA</td><td class="n">0.397</td><td class="n">0.826</td><td class="n bad">+0.429</td></tr>
+<tr><td>Medial OA / PF OA</td><td class="n">0.440</td><td class="n">0.847</td><td class="n bad">+0.407</td></tr>
+<tr><td>Lateral Meniscus / Lateral OA</td><td class="n">0.287</td><td class="n">0.681</td><td class="n bad">+0.394</td></tr>
+<tr><td><em>mean over all 66 pairs</em></td><td class="n">0.148</td><td class="n">0.449</td><td class="n bad">+0.301</td></tr>
+</table>
+<p><strong>All 66 of 66 label pairs</strong> show predictions more correlated than the truth. Effective rank (eigen-entropy of the correlation spectrum): labels <strong>10.39</strong>, predictions <strong>5.57</strong>. The model compresses twelve near-independent findings into about half the degrees of freedom available.</p>
+<p><strong>Mechanism.</strong> One gated attention distribution over triplets, one masked mean over the 6 slots, then a single linear head. Every label sees <em>identical evidence weighted identically</em>; the only per-label freedom is one row of a matrix. That is precisely a shared-factor bottleneck — and it is measured, not hypothesised.</p>
+
+<div class="note kill"><strong>A test I ran and am discarding.</strong> "Does the model score worse on low-confidence derived labels?" is confounded — high deriver confidence selects overwhelmingly for <em>positives</em> (prevalence 0.70–0.82 in the hi-conf subset vs 0.21–0.50 overall), so the comparison measures a prevalence-skewed subset, not label quality. A valid version needs the 58 gold studies, which is far too few to arbitrate.</div>
+
+<h2>2. Two research recommendations our code already refutes</h2>
+<div class="note"><strong>Label smoothing.</strong> Round 5 warned it compresses exactly the score gaps a ranking metric reads, and should not be adopted expecting an AUC gain. Correct — and moot: we do not use it anywhere.</div>
+<div class="note kill"><strong>"Try rank-averaging the cross-family blend."</strong> Proposed as the untried fix for our three failed diversity blends, on the theory they were probability/logit blends suffering score-scale domination. <strong>We already rank-average.</strong> <code>blend_systems</code> re-ranks each system before weighting, explicitly so differently-calibrated systems compare. The blends failed <em>with</em> the correct combiner — which removes the proposed rescue and strengthens the original conclusion.</div>
+
+<h2>3. The ideas, ranked</h2>
+<p><span class="tag t-var">variance-reduction</span> historically transfers ~1:1 to LB here (TTA +0.0027 → +0.002). <span class="tag t-div">diversity</span> has failed 3/3. <span class="tag t-arch">architecture</span> is untested either way — this is where formulation gains live.</p>
+
+<div class="idea"><h4><span class="rank">1</span> Per-label evidence routing (label queries) <span class="tag t-arch">architecture</span></h4>
+<p>Replace the single pooled vector + linear head with <strong>12 learned label queries</strong> cross-attending into the slot/triplet tokens, so each finding forms its own attention distribution over the evidence. Directly targets the measured collapse above.</p>
+<p class="meta">Lineage: Query2Label (<a href="https://arxiv.org/abs/2107.10834">2107.10834</a>), ML-Decoder (<a href="https://arxiv.org/abs/2111.12933">2111.12933</a>), CLAM's multi-branch attention. Clinically justified: MOAKS/WORMS assign a preferred sequence <em>per feature</em> — BME wants fluid-sensitive fat-sat, osteophytes want non-FS T1. Caveat, stated plainly: this literature reports mAP, not AUC; no paper isolates "+X AUC from label queries."</p>
+<p class="meta"><strong>Cheapest falsifier first (hours, no training):</strong> rerun the existing slot-drop ablation recording <em>per-label</em> AUC. If Baker's/Effusion collapse without AX_FLUID_FS while ACL does not, routing has a target. If all 12 degrade proportionally, it does not — and this drops down the list.</p></div>
+
+<div class="idea"><h4><span class="rank">2</span> Within-run checkpoint averaging (EMA / epoch soup) <span class="tag t-var">variance-reduction</span></h4>
+<p>Average weights along <em>one</em> training trajectory. Fold 1 has <strong>nine epochs within 0.005 of its best</strong> (ep 15–27) — a wide plateau, the textbook condition for this to work.</p>
+<p class="meta">Greedy soup matched a full prediction-ensemble at 1× inference cost on ViT-G/14 (90.72→90.94, ensemble 90.93) — <a href="https://arxiv.org/abs/2203.05482">2203.05482</a>. EMA: +0.44 to +1.03pp, and much larger under label noise (+9.65pp at 40% corruption) — <a href="https://arxiv.org/abs/2411.18704">2411.18704</a>, relevant since our labels are LLM-derived. Both papers name the condition: <strong>linear mode connectivity</strong> — one init, one basin.</p>
+<p class="meta"><strong>Honest caveat:</strong> averaging across our 5 <em>fold</em> models cannot be validated locally — a souped fold-model has trained on every study, so no clean holdout remains. Only within-fold epoch/EMA averaging is honestly measurable. Cross-fold souping would be an LB-only gamble, though a tempting one for the efficiency prize (5 members → 1).</p></div>
+
+<div class="idea"><h4><span class="rank">3</span> Auxiliary localization loss on the unchanged input <span class="tag t-arch">architecture</span></h4>
+<p>Not another crop. Add a bbox/heatmap auxiliary head on the full image. The one backbone-matched ablation found (OAI meniscus, n=2,399) held input and backbone fixed and added only a bbox-regression loss:</p>
+<table><tr><th>substructure</th><th class="n">base</th><th class="n">+bbox loss</th><th class="n">Δ</th></tr>
+<tr><td>MM anterior horn</td><td class="n">0.74</td><td class="n">0.94</td><td class="n good">+0.20</td></tr>
+<tr><td>MM body</td><td class="n">0.84</td><td class="n">0.93</td><td class="n good">+0.09</td></tr>
+<tr><td>MM posterior</td><td class="n">0.85</td><td class="n">0.93</td><td class="n good">+0.08</td></tr>
+<tr><td>LM anterior</td><td class="n">0.94</td><td class="n">0.96</td><td class="n">+0.02</td></tr>
+<tr><td>LM posterior</td><td class="n">0.91</td><td class="n">0.91</td><td class="n">0.00</td></tr></table>
+<p>Gains land <em>only where the baseline was weak</em> — a ceiling effect. That predicts our global 130→95 mm crop should show nothing, and it showed −0.0025. Our weak labels (PF OA, Lateral OA, MCL, Lateral Meniscus) match the profile that gained most.</p>
+<p class="meta"><strong>Blocker to solve first:</strong> we have no boxes or masks. A weak substitute — per-label attention-entropy or consistency regularisation — is the version that fits our supervision.</p></div>
+
+<div class="idea"><h4><span class="rank">4</span> Hard-instance mining in the MIL pool (MHIM-MIL) <span class="tag t-arch">architecture</span></h4>
+<p>A momentum-teacher copy scores instances; the <strong>highest-attention</strong> ones are masked during training, forcing the model off easy evidence. Inference path unchanged.</p>
+<p class="meta">+2.14 / +1.80 AUC over ABMIL on CAMELYON16 / TCGA-lung — <a href="https://arxiv.org/abs/2307.15254">2307.15254</a> (ICCV 2023 Oral). Needs no supervision we lack. Maps onto our own attention diagnostic: the two most <em>concentrated</em> slots (SAG_FLUID_NOFS, SAG_T1) are the least study-specific "fixed habit" slots and cost only −0.0054/−0.0011 to drop, while AX_FLUID_FS costs −0.0266.</p></div>
+
+<div class="idea"><h4><span class="rank">5</span> Gradual unfreezing / layer-wise LR decay <span class="tag t-var">variance-reduction</span></h4>
+<p>We currently unfreeze 6 of 12 blocks at a flat lr 8e-6. Decay the rate across those blocks, or unfreeze them progressively rather than all at once.</p>
+<p class="meta">Gradual unfreezing: 9.93% → 5.04% error (ULMFiT, <a href="https://arxiv.org/abs/1801.06146">1801.06146</a>) — the largest single number in the whole research pass. LLRD on CLIP-ViT ImageNet: 84.6 → 85.3 (+0.7pp) at decay 0.6. Cheap: schedule change, no new modules.</p></div>
+
+<div class="idea"><h4><span class="rank">6</span> AUC-surrogate loss as a second stage <span class="tag t-var">variance-reduction</span></h4>
+<p>Our metric is a pure ranking statistic; BCE is not a ranking objective. AUC-margin (LibAUC) optimises a pairwise surrogate directly.</p>
+<p class="meta">Won CheXpert (Aug 2020) with "2%+ improvement over the Stanford baseline on private test AUC" — <a href="https://arxiv.org/abs/2012.03173">2012.03173</a>. The benchmark follow-up (<a href="https://arxiv.org/abs/2203.14177">2203.14177</a>) found <em>composite</em> BCE+AUC beats pure pairwise, and that it works best as a short stage 2 on top of a converged model — cheap to bolt onto <code>v2-dinobase-frozen6</code>.</p>
+<p class="meta"><strong>Contrast with what to avoid:</strong> ASL and Focal both <em>lose</em> to plain BCE on mAUC in the one controlled medical comparison (CXR-LT: BCE 0.813, ASL 0.811, Focal 0.803) while winning on mAP. Losses tuned for mAP are not losses tuned for AUC.</p></div>
+
+<div class="idea"><h4><span class="rank">7</span> Bottleneck-restricted cross-slot attention — retry arm B properly <span class="tag t-arch">architecture</span></h4>
+<p>Our full 6×6 self-attention over slot tokens was null (−0.0014 / 4 folds). MBT measured that <em>unconstrained</em> pairwise cross-attention is worse than bottleneck-restricted attention by &gt;2 mAP at half the compute (<a href="https://ar5iv.labs.arxiv.org/html/2107.00135">2107.00135</a>). Our arm B is the textbook failure case.</p>
+<p class="meta">Retry with 2–3 mediating bottleneck tokens instead of all-pairs. CoPAS (<a href="https://www.nature.com/articles/s41467-024-51888-4">Nat Comms 2024</a>) — 12 knee findings, our exact label count — got +0.031 over MRNet-style late fusion using cross-plane attention at <em>spatial-token</em> grain, not 6-token grain. The idea is not dead; the parameterisation was.</p></div>
+
+<div class="idea"><h4><span class="rank">8</span> LP-FT warm start <span class="tag t-var">variance-reduction</span></h4>
+<p>Train head + pooling to convergence with the backbone frozen, <em>then</em> unfreeze. A randomly-initialised head sends large early gradients that distort good pretrained features.</p>
+<p class="meta">Full FT: +2% in-distribution but <strong>−7% OOD</strong>. LP-FT: +1% ID, <strong>+10% OOD</strong> — <a href="https://arxiv.org/abs/2202.10054">2202.10054</a>. Our measured CV→LB offset of +0.052 <em>is</em> a distribution-shift signature, which is the regime LP-FT was built for.</p></div>
+
+<div class="idea"><h4><span class="rank">9</span> Stronger text supervision — contrastive, not cosine <span class="tag t-arch">architecture</span></h4>
+<p>Our cosine-to-frozen-embedding distillation earns +0.0070 with a clean shuffled-report control (−0.0042). The next tier is batch-contrastive (InfoNCE), which additionally pushes <em>unrelated</em> studies apart — a term a pure cosine-to-target never has.</p>
+<p class="meta">MGCA at 1% labels: 88.8% AUC CheXpert, 89.1% RSNA-Pneumonia (<a href="https://arxiv.org/abs/2210.06044">2210.06044</a>). Region/phrase-level alignment (GLoRIA/MGCA) fits our per-slot tokens naturally. <strong>Counter-evidence to weigh:</strong> a 2025 reality-check (<a href="https://arxiv.org/html/2504.05227v1">2504.05227</a>) found unimodal supervised pretraining beat CLIP/MedCLIP under linear probing — though our regime is full fine-tuning, closer to MGCA's.</p></div>
+
+<div class="idea"><h4><span class="rank">10</span> DeLong's test as the significance tool <span class="tag t-var">measurement</span></h4>
+<p>Stop eyeballing fold spread. DeLong is AUC-native (built on the Mann-Whitney U-statistic that <em>is</em> AUC) and is the right test for comparing two AUCs on the same studies. For per-fold comparisons use the Nadeau–Bengio correction — a naive paired t-test over k-fold scores is invalid because folds share training data.</p>
+<p class="meta">Would have settled arm B in one fold instead of four. <a href="https://github.com/yandexdataschool/roc_comparison">Fast Python implementation</a>.</p></div>
+
+<h2>4. What the evidence says to <em>not</em> chase</h2>
+<table>
+<tr><th>direction</th><th>why not</th></tr>
+<tr><td>TransMIL / DSMIL / DTFD / ILRA-MIL</td><td>Built for bags of 100s–1000s. Ours are 3–10. A 2025 benchmark at bag size 20–60 found <strong>mean pooling matched or beat ABMIL/TransMIL on 4/6 tasks</strong>. DTFD's pseudo-bagging is categorically inapplicable.</td></tr>
+<tr><td>3D CNNs / video transformers as primary</td><td>At RSNA scale, 2.5D + 2D-pretrained wins decisively — one same-scale head-to-head: F1 <strong>0.945 vs 0.418</strong>. DINOv2 saw 142M images; MedicalNet saw ~10k volumes. No RSNA winner used a pure 3D CNN as final classifier.</td></tr>
+<tr><td>Two-stage slice→sequence pipelines</td><td>The pattern that dominated RSNA 2019/2022/2023/2024 — but <strong>every one of those had per-slice or per-level ground truth</strong> (boxes, masks, coordinates). We have study-level labels only. The blocker is a specific missing supervision type, not a vague ceiling.</td></tr>
+<tr><td>Transductive pseudo-labeling on test</td><td>3 top RSNA writeups checked, none used it; the pattern is <em>external labeled data</em>. Our unlabeled:labeled ratio is ~0.3:1 vs Noisy Student's ~250:1.</td></tr>
+<tr><td>TENT / entropy-minimisation TTA</td><td>Adapts BatchNorm affine params; DINOv2 is LayerNorm — <strong>no target exists</strong>. And naive entropy minimisation collapses toward the majority class under medical shift, concrete with 12 negative-majority labels.</td></tr>
+<tr><td>Intensity augmentation (gamma, bias field, noise)</td><td>Controlled MRI ablation: intensity ops cost <strong>−6 to −11 accuracy points</strong>; removing them recovered baseline exactly (<a href="https://arxiv.org/abs/2301.02181">2301.02181</a>). We already use geometric/occlusion only — now externally validated.</td></tr>
+<tr><td>More cross-family blending</td><td>3/3 failures, already using the correct rank-mean combiner. Weight-space theory (linear mode connectivity) gives the same verdict as our prediction-space measurements.</td></tr>
+</table>
+
+<h2>6. RSNA 2024 Lumbar Spine — the closest past competition</h2>
+<p>Multi-series MRI, non-aligned series, per-finding severity. The one structural difference that matters: <strong>they were given coordinate-level ground truth and we are not</strong>, which is what enables the localize&rarr;crop&rarr;classify pattern that dominates their leaderboard. Six solutions surveyed; the transferable parts are below.</p>
+
+<h3>Independent confirmation of two things we measured</h3>
+<div class="note"><strong>Plain self-attention loses to LSTM+attention-MIL for aggregation.</strong> 1st place ("Avengers") states it as an explicit negative result, alongside Mamba. That is a second, independent source agreeing with our arm B null (&minus;0.0014 over 4 folds) &mdash; and with MBT's finding that unconstrained cross-attention underperforms. Three lines of evidence now converge: the <em>mechanism</em> may be fine, the <em>unconstrained parameterisation</em> is not.</div>
+<div class="note"><strong>Series&rarr;finding routing is universal.</strong> Every single medal solution routes Sagittal T2/STIR&rarr;canal, Sagittal T1&rarr;foraminal, Axial T2&rarr;subarticular, and trains separate or separately-headed models per series &mdash; nobody feeds all series into one undifferentiated pool. This is the same conclusion our own correlation-collapse diagnostic points at, arrived at independently, and it is the strongest external support for idea #1.</div>
+
+<h3>Three genuinely new ideas</h3>
+
+<div class="idea"><h4><span class="rank">NEW</span> Left/right cross-study recombination <span class="tag t-arch">augmentation</span></h4>
+<p>2nd place swapped left/right slices <em>between studies</em> during training, deliberately "to force the model to actually use side-specific signal rather than position priors."</p>
+<p class="meta"><strong>This targets our measured defect exactly.</strong> Medial 0.9002 / lateral 0.8338 on meniscus, medial 0.8730 / lateral 0.8153 on OA, with prediction correlation double the label correlation on both pairs &mdash; the signature of a model leaning on a prior instead of reading the side. We already normalise every knee to a left-knee convention, so the machinery to manipulate laterality exists. Cheap to build, directly aimed at the four weakest labels.</p></div>
+
+<div class="idea"><h4><span class="rank">NEW</span> Confident learning to denoise the derived labels <span class="tag t-var">data quality</span></h4>
+<p>2nd place used OOF-ensemble votes to flag training labels that strongly disagree with the ensemble, then removed or down-weighted them. Their loss was literally <code>0.5&middot;labeled + 0.5&middot;pseudolabeled</code> &mdash; semi-supervision as a first-class loss term, not a pretraining trick.</p>
+<p class="meta"><strong>We already have everything this needs:</strong> a full rank-pooled OOF over all 4407 studies, and per-label deriver confidence. Our labels are LLM-derived from multilingual reports, so systematic derivation error is plausible &mdash; and 25% of label cells already sit at the lowest confidence tier. Costs no GPU to <em>identify</em> the suspect cells; only the retrain costs anything. Note the honest limit: our CV scores agreement with derived labels, so cleaning them should move LB more than CV, and CV may even look worse.</p></div>
+
+<div class="idea"><h4><span class="rank">NEW</span> Cascade fine-tuning weak labels from strong siblings <span class="tag t-arch">architecture</span></h4>
+<p>nshen7 fine-tuned each data-poor condition's model from a data-rich related condition's weights (SCS&rarr;LSS&rarr;RSS) rather than training each from scratch.</p>
+<p class="meta">Maps cleanly onto our medial/lateral pairs: initialise Lateral Meniscus from Medial Meniscus (0.9002), Lateral OA from Medial OA (0.8730). The anatomy is near-identical and only the side differs, which is exactly the "related but data-poorer" relationship the cascade exploits. Untested in any medal solution, so treat as speculative &mdash; but cheap.</p></div>
+
+<h3>Calibrated expectations from their numbers</h3>
+<table>
+<tr><th>observation</th><th>relevance to us</th></tr>
+<tr><td>Single-shot detection (YOLOv8) 0.49 private vs two-stage 0.33&ndash;0.36</td><td>Architecture/formulation dominated backbone choice by a wide margin &mdash; consistent with our own project doctrine.</td></tr>
+<tr><td>3rd: single model CV 0.3858 &rarr; 30-model ensemble 0.3643</td><td>Big ensembles paid there. They have <em>not</em> paid for us on LB (3/3 failures) &mdash; a real divergence worth remembering rather than assuming their result transfers.</td></tr>
+<tr><td>2nd dropped an axial pipeline that "improved CV by 0.01&ndash;0.02"</td><td>A component can help standalone and still not earn an ensemble slot. Precisely our repeated local-gain/LB-null pattern.</td></tr>
+<tr><td>11th: subarticular (axial) CV 0.54&ndash;0.57 vs canal 0.26</td><td>Axial-derived findings were hardest for them too. Our AX_FLUID_FS slot is our most valuable (&minus;0.0266 to drop) &mdash; the reverse relationship, worth not over-generalising from.</td></tr>
+<tr><td>3rd used temperature scaling (T=0.91)</td><td><strong>Irrelevant for us.</strong> Their metric was log-loss, which reads calibration; AUC is rank-invariant, so any monotonic rescale changes nothing. Do not port this.</td></tr>
+<tr><td>1st: smaller backbones beat larger; CNNs beat ViTs; &gt;7 epochs hurt</td><td>Setup-specific &mdash; their stage was coordinate localisation on crops. Our measured optimum is 60 epochs on a ViT. Do not port.</td></tr>
+</table>
+<p class="meta">The pattern we <em>cannot</em> copy is the headline one: localize&rarr;crop&rarr;sequence-classify needs per-level coordinates or boxes. Our competition ships study-level labels only. That is a specific missing supervision type, not a ceiling &mdash; and it is what makes the weak-supervision substitutes (idea #3, #4) the relevant versions for us.</p>
+
+<h2>7. RSNA-MICCAI 2021 Brain Tumor — one trick, one warning</h2>
+<div class="idea"><h4><span class="rank">NEW</span> Content-anchored slice selection <span class="tag t-arch">architecture</span></h4>
+<p>1st place's "best central image trick": rather than taking the geometric middle of the stack, locate the slice with the <strong>largest brain cross-section</strong> and take a fixed window around <em>that</em>. Their stacks ranged 80&ndash;500 slices; this made the window content-anchored instead of index-anchored.</p>
+<p class="meta"><strong>We have never tested this.</strong> Our sampling is positional &mdash; a fixed 0.20&ndash;0.80 relative-depth band. We tested <em>widening</em> that band (0.05&ndash;0.95: &minus;0.0134, 0/5 folds, rejected) but never <em>re-anchoring</em> it on image content. Given series here vary from ~30 slices to a few hundred, and given our own finding that the two most concentrated attention slots have a fixed "always take the last triplet" habit, a content anchor (largest joint cross-section, or intercondylar notch) is a distinct and cheap hypothesis. Note it partly overlaps with the relative-depth position embedding we already probed (arm A, +0.0032 fold 1, below gate).</p></div>
+<div class="note kill"><strong>The warning.</strong> Both winners independently concluded the task carried almost no extractable signal &mdash; 1st place's private AUROC ~0.627, CV 0.53&ndash;0.62 with sd ~0.16, and a forum poster reportedly scoring 0.7+ on public LB with <em>random</em> predictions. 1st place also found ensembling actively unhelpful: <em>"once I change the folds, the scores completely change."</em> Our situation is not that &mdash; we sit at 0.923 LB with a 0.0101 fold sd &mdash; but the methodological point stands and we have now hit it three times: <strong>when fold variance is comparable to a claimed gain, a one-fold or few-fold result is close to meaningless.</strong></p></div>
+
+<h2>8. Cervical Spine, Abdominal Trauma, ICH, Aneurysm &mdash; four more competitions</h2>
+
+<div class="note kill"><strong>The most challenging finding in the whole exercise: plain pooling repeatedly beats learned attention.</strong>
+Abdominal Trauma <strong>1st place</strong> reduces 32 slice-triplets to study level with <em>plain max</em> &mdash; no learned final pooling, despite a GRU upstream. <strong>14th place</strong> compared flat pooling (avg / max / GeM / <em>attention</em>) against a bidirectional LSTM over z and reported <strong>flat pooling won</strong>. In RSNA-2019 ICH, 5th and 11th place used <em>no sequence model at all</em>. Four genuinely different aggregation mechanisms placed competitively in that competition, which argues aggregation choice matters less than per-slice feature quality.
+<br><br>
+<strong>This lands directly on our design.</strong> Our own attention inspection already found the mechanism is largely a fixed "always take the last triplet" habit &mdash; the two most concentrated slots are the <em>least</em> study-specific. If our gated attention pooling is mostly habit, a plain max or mean baseline may match it. <strong>This is nearly free to test</strong> (swap the pooling, retrain one fold) and it is a real falsifier of a core component we have never questioned.</div>
+
+<div class="idea"><h4><span class="rank">NEW</span> Test a LARGER field of view, not a smaller one <span class="tag t-arch">architecture</span></h4>
+<p>Aneurysm 2025 3rd place: raising the input region from 128mm to 196mm moved public LB <strong>0.77 &rarr; 0.81</strong> &mdash; the largest single quantified lever in that competition.</p>
+<p class="meta"><strong>We tested the opposite direction and it hurt.</strong> CROP_MM 130&rarr;95 gave &minus;0.0025. We have never tested <em>widening</em> beyond 130mm. Given findings like Baker's cyst (popliteal, posterior) and MCL (medial, peripheral) sit toward the edge of the field, a 160&ndash;180mm crop is a cheap, obvious, untested arm &mdash; and the one piece of external evidence we have points that way.</p></div>
+
+<div class="idea"><h4><span class="rank">NEW</span> Multi-window channels instead of adjacent-slice triplets <span class="tag t-arch">architecture</span></h4>
+<p>RSNA-2019 1st place's famous trick: the 3 RGB channels are three different intensity <em>windows</em> of the same slice (brain 40/80, subdural 80/200, bone 600/2800) &mdash; not three adjacent slices.</p>
+<p class="meta">We use 3 adjacent slices as RGB. MRI has no standardised windows like CT Hounsfield units, but the analogue is three different intensity normalisations (e.g. percentile clips at different ranges) of the same slice, or a hybrid: 2 adjacent slices + 1 alternate normalisation. Speculative for MRI &mdash; flagged as such &mdash; but it is a genuinely different use of the three channels we already have.</p></div>
+
+<div class="idea"><h4><span class="rank">NEW</span> Weak labels as a cleaning filter on strong pseudo-labels <span class="tag t-var">data quality</span></h4>
+<p>Cervical Spine 7th place generated fracture pseudo-masks from only 235 real boxes, then used the abundant <em>weak per-vertebra binary labels as a negative filter</em>: where a patient-level label said a vertebra was normal, every predicted mask there was deleted. 235 boxes became an 823-case training set.</p>
+<p class="meta">Runs in the direction we have not tried. We push strong&rarr;weak (gold and derived labels supervise the model). This is <strong>weak&rarr;strong</strong>: use the abundant derived labels to veto implausible fine-grained predictions. Pairs naturally with the confident-learning idea above.</p></div>
+
+<h3>Localization: the rule that separates the successes from the one failure</h3>
+<p>Abdominal Trauma 1st fed segmentation forward as <strong>soft labels</strong> (patient label &times; per-slice organ-visibility fraction). 2nd place <strong>weighted its pooling</strong> by per-frame organ probability. Cervical Spine 1st concatenated the soft mask as an <strong>extra input channel</strong>. The one documented case of a localization stage being <em>tried and killed</em> &mdash; Abdominal Trauma 14th, a YOLO localizer trained to 0.99 mAP@50 then discarded as "too slow and it didn't improve my overall score at all" &mdash; is precisely the one where localization was used <strong>only to crop and then thrown away</strong>.</p>
+<p class="meta"><strong>That is the cleanest explanation available for our own crop null.</strong> We cropped and discarded. Every team that kept the localization signal <em>inside</em> the model &mdash; as a channel, a pooling weight, or a soft target &mdash; gained from it. This substantially raises my confidence in idea #3 (auxiliary localization) and lowers it further for any new cropping variant.</p>
+
+<h3>Also worth knowing</h3>
+<table>
+<tr><th>finding</th><th>source</th><th>relevance</th></tr>
+<tr><td>Sequence model worth <strong>~0.008</strong> log loss (0.062&rarr;0.054 full ladder)</td><td>ICH 1st</td><td>Largest single documented aggregation lever anywhere in this survey.</td></tr>
+<tr><td>Mixup at <strong>both</strong> image and embedding level reported as NOT helping</td><td>ICH 2nd</td><td>Independent negative matching our own inconclusive mixup arm.</td></tr>
+<tr><td>Cervical Spine 1st: <code>patient_overall</code> is a <strong>directly-trained second head</strong>, not a closed-form pool over the 7 vertebrae</td><td>Cervical 1st</td><td>Argues against deriving any aggregate label analytically from per-label outputs.</td></tr>
+<tr><td>Aneurysm solutions all crop to ROI &mdash; opposite of our finding</td><td>Aneurysm 2nd/3rd/7th</td><td><strong>Genuine disanalogy, not a contradiction:</strong> an aneurysm is a tiny discrete lesion in a huge volume. Our score is carried by the <em>least</em> spatially concentrated slots. Different problem structure.</td></tr>
+<tr><td>Copy the metric's weighting into the loss (4 teams, 3 competitions)</td><td>multiple</td><td>Macro-AUC weights all 12 labels equally, so we mostly satisfy this already &mdash; but worth auditing that no per-label reweighting silently violates it.</td></tr>
+</table>
+
+<h2>5. Suggested order</h2>
+<ol>
+<li><strong>Per-label slot-drop ablation</strong> &mdash; hours, no training. Decides idea #1, and six lumbar-spine solutions independently say per-series routing is the winning shape.</li>
+<li><strong>Confident learning on the derived labels</strong> &mdash; no GPU to identify suspect cells; we already have the OOF and the confidences.</li>
+<li><strong>Left/right recombination augmentation</strong> &mdash; aimed straight at the measured medial/lateral gap, uses laterality machinery we already have.</li>
+<li><strong>EMA within one fold</strong> &mdash; one flag, one fold rerun; variance-reduction, so it should transfer ~1:1.</li>
+<li><strong>Plain max/mean pooling baseline</strong> &mdash; a near-free falsifier of our gated attention pool, which multiple top solutions suggest may be doing nothing.</li>
+<li><strong>Wider crop (160&ndash;180mm)</strong> &mdash; we only ever tested narrower, and the external evidence points the other way.</li>
+<li><strong>Label-query head</strong> if step 1 shows per-label divergence in slot importance.</li>
+<li><strong>Gradual unfreezing / LLRD</strong>, then <strong>AUC-margin stage 2</strong>.</li>
+</ol>
+<p>Adopt DeLong + Nadeau–Bengio throughout, and keep judging on ≥3 folds — fold 1 has now overstated three separate changes.</p>
+
+<hr>
+<p class="meta">Sources are linked inline. Evidence quality varies: MIL/architecture claims are mostly mAP-measured on non-medical benchmarks; the knee-MRI-specific literature is thin and rarely controlled. Local numbers are from <code>models/v2-dinobase-frozen6</code>, rank-pooled OOF over 4407 studies.</p>
+</div>

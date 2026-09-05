@@ -1,0 +1,58 @@
+{
+ "cv_mean": 0.8490403462431122,
+ "cv_sd": 0.009458972939711468,
+ "per_fold": {
+  "fold0": 0.8475205959262532,
+  "fold1": 0.8371541764220981,
+  "fold2": 0.8658169685316466,
+  "fold3": 0.8444710482694314,
+  "fold4": 0.8502389420661309
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8475205959262532,
+   "best_epoch": 15,
+   "n_holdout": 881
+  },
+  {
+   "fold": 1,
+   "best_holdout": 0.8371541764220981,
+   "best_epoch": 18,
+   "n_holdout": 834
+  },
+  {
+   "fold": 2,
+   "best_holdout": 0.8658169685316466,
+   "best_epoch": 20,
+   "n_holdout": 937
+  },
+  {
+   "fold": 3,
+   "best_holdout": 0.8444710482694314,
+   "best_epoch": 21,
+   "n_holdout": 885
+  },
+  {
+   "fold": 4,
+   "best_holdout": 0.8502389420661309,
+   "best_epoch": 17,
+   "n_holdout": 870
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": 12,
+ "seed": 2026,
+ "wall_time_s": 9905,
+ "variant": {
+  "design": "v2",
+  "backbone": "vit_small_patch14_dinov2.lvd142m",
+  "meta": true,
+  "k_train": 4,
+  "k_eval": 6,
+  "batch": 4,
+  "unfreeze_last": 6,
+  "patience": 10
+ }
+}

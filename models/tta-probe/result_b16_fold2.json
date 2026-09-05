@@ -1,0 +1,106 @@
+{
+ "fold": 2,
+ "n_holdout": 937,
+ "baseline": 0.8696540703495391,
+ "tricks": [
+  {
+   "label": "1. k_eval 12",
+   "auc": 0.872505587016673,
+   "delta": 0.002851516667133902,
+   "passes": 1,
+   "views": [
+    "k12"
+   ],
+   "agg": "prob"
+  },
+  {
+   "label": "8. affine rot +/-5",
+   "auc": 0.8721956593827372,
+   "delta": 0.0025415890331981217,
+   "passes": 3,
+   "views": [
+    "identity",
+    "rot+5",
+    "rot-5"
+   ],
+   "agg": "rank"
+  },
+  {
+   "label": "1. k_eval 16",
+   "auc": 0.872183485714213,
+   "delta": 0.0025294153646738815,
+   "passes": 1,
+   "views": [
+    "k16"
+   ],
+   "agg": "prob"
+  },
+  {
+   "label": "1. k_eval 10",
+   "auc": 0.8721344245270704,
+   "delta": 0.00248035417753123,
+   "passes": 1,
+   "views": [
+    "k10"
+   ],
+   "agg": "prob"
+  },
+  {
+   "label": "9. zoom in/out",
+   "auc": 0.8720377674826904,
+   "delta": 0.0023836971331512302,
+   "passes": 3,
+   "views": [
+    "identity",
+    "zoom_in",
+    "zoom_out"
+   ],
+   "agg": "rank"
+  },
+  {
+   "label": "8. affine shift",
+   "auc": 0.8718955533477715,
+   "delta": 0.002241482998232347,
+   "passes": 2,
+   "views": [
+    "identity",
+    "shift"
+   ],
+   "agg": "rank"
+  },
+  {
+   "label": "baseline (k_eval=6, no TTA)",
+   "auc": 0.8696540703495391,
+   "delta": 0.0,
+   "passes": 1,
+   "views": [
+    "identity"
+   ],
+   "agg": "prob"
+  }
+ ],
+ "individual": {
+  "identity": 0.8696540703495391,
+  "k10": 0.8721344245270704,
+  "k12": 0.872505587016673,
+  "k16": 0.872183485714213,
+  "rot+5": 0.8703394511815034,
+  "rot-5": 0.8699541501524815,
+  "shift": 0.8707653698213701,
+  "zoom_in": 0.8701995047208553,
+  "zoom_out": 0.8685557363659475
+ },
+ "greedy": {
+  "views": [
+   "identity",
+   "k12",
+   "shift",
+   "k10",
+   "rot-5",
+   "rot+5",
+   "k16"
+  ],
+  "auc": 0.8740243950715945,
+  "delta": 0.004370324722055341
+ }
+}
