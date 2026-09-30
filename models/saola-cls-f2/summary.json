@@ -1,0 +1,14 @@
+{
+ "R0": {
+  "hard": 0.5885910547932961,
+  "typical": 0.833170027373073,
+  "cv_seed_mean": 0.8157521140123688,
+  "cv_seed_sd": 0.0007458881926045456,
+  "oof_seed_mean": NaN,
+  "per_fold_mean": {
+   "2": 0.8157521140123688
+  },
+  "params_k": 219.98,
+  "desc": "reference: mean over triplets, masked mean over slots, linear readout"
+ }
+}

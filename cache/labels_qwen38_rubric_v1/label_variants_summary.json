@@ -1,0 +1,86 @@
+{
+ "k": 4.0,
+ "cv": 5,
+ "seed": 2026,
+ "prompt_hash": "3d6c9fef295db61a1f6bbc4013750f454d9e9427d576913300b90c3d0ab976ed",
+ "effusion_cut_picked_per_fold": {
+  "0": "rubric_MODERATE",
+  "1": "SMALL",
+  "2": "rubric_MODERATE",
+  "3": "rubric_MODERATE",
+  "4": "rubric_MODERATE"
+ },
+ "effusion_positive_rate": {
+  "rubric_MODERATE": 0.431,
+  "SMALL": 0.8103
+ },
+ "pav_ladders": {
+  "ACL": {
+   "INTACT": 0.016,
+   "SPRAIN_OR_MUCOID": 0.1474,
+   "LOW_GRADE_PARTIAL": 0.1474,
+   "HIGH_GRADE_PARTIAL": 0.925,
+   "COMPLETE": 0.9667
+  },
+  "MCL": {
+   "INTACT": 0.0108,
+   "GRADE1_SPRAIN": 0.0444,
+   "GRADE2_PARTIAL": 0.7429,
+   "GRADE3_COMPLETE": 0.9
+  },
+  "Medial Meniscus": {
+   "INTACT": 0.0174,
+   "DEGENERATION_NO_SURFACE": 0.2,
+   "TEAR": 0.816,
+   "COMPLEX_OR_DISPLACED": 0.94
+  },
+  "Lateral Meniscus": {
+   "INTACT": 0.1,
+   "DEGENERATION_NO_SURFACE": 0.2,
+   "TEAR": 0.8,
+   "COMPLEX_OR_DISPLACED": 0.8667
+  },
+  "Medial OA": {
+   "NONE": 0.0538,
+   "LOW_GRADE_OR_SMALL": 0.3667,
+   "HIGH_GRADE_1CM_PLUS": 0.94
+  },
+  "Lateral OA": {
+   "NONE": 0.0583,
+   "LOW_GRADE_OR_SMALL": 0.3385,
+   "HIGH_GRADE_1CM_PLUS": 0.74
+  },
+  "PF OA": {
+   "NONE": 0.0609,
+   "LOW_GRADE_OR_SMALL": 0.3556,
+   "HIGH_GRADE_1CM_PLUS": 0.95
+  },
+  "Effusion": {
+   "NONE_OR_PHYSIOLOGIC": 0.1077,
+   "SMALL": 0.5154,
+   "MODERATE": 0.8222,
+   "LARGE": 0.94
+  },
+  "Synovitis": {
+   "MILD": 0.7636,
+   "MODERATE": 0.88
+  },
+  "Baker's": {
+   "NONE": 0.0267,
+   "SMALL": 0.24,
+   "MODERATE_OR_LARGE": 0.84
+  },
+  "Contusion": {
+   "NONE": 0.0875,
+   "DEGENERATIVE_OR_REACTIVE_EDEMA": 0.14,
+   "TRAUMATIC_CONTUSION": 0.6815
+  },
+  "Fracture": {
+   "NONE": 0.025,
+   "OLD_OR_HEALED": 0.28,
+   "STRESS_OR_INSUFFICIENCY": 0.44,
+   "ACUTE": 0.6526
+  }
+ },
+ "inversions_remaining_after_pav": {}
+}

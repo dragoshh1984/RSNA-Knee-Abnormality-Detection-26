@@ -32,8 +32,14 @@ def triplet_centres(n_distinct: int, k: int, jitter: bool, rng, max_jit: float =
     return np.sort(np.clip(np.round(base), lo, hi).astype(np.int64))
 
 
-def load_triplets(C, n_distinct, sel, k: int, jitter: bool, rng, max_jit: float = 1.0):
-    """-> (len(sel), n_slot, k, 3, H, W) uint8. Absent slots are zero and masked later."""
+def load_triplets(C, n_distinct, sel, k: int, jitter: bool, rng, max_jit: float = 1.0,
+                  centres_out: np.ndarray | None = None):
+    """-> (len(sel), n_slot, k, 3, H, W) uint8. Absent slots are zero and masked later.
+
+    ``centres_out`` (len(sel), n_slot, k) int64, optional: filled with the triplet centres actually used (the
+    xview arms need them to place every token in patient mm). It only RECORDS the value of the one
+    `triplet_centres` call that already happens, so the generator is consumed exactly as without it.
+    """
     n_slot = C.shape[1]
     H, W = C.shape[3], C.shape[4]
     out = np.zeros((len(sel), n_slot, k, 3, H, W), np.uint8)
@@ -42,7 +48,10 @@ def load_triplets(C, n_distinct, sel, k: int, jitter: bool, rng, max_jit: float 
             nd = int(n_distinct[i, s])
             if nd <= 0:
                 continue
-            for ti, c in enumerate(triplet_centres(nd, k, jitter, rng, max_jit)):
+            cs = triplet_centres(nd, k, jitter, rng, max_jit)
+            if centres_out is not None:
+                centres_out[bi, s, :] = cs
+            for ti, c in enumerate(cs):
                 lo = max(0, min(c - 1, nd - 3)) if nd >= 3 else 0
                 idx = np.clip(np.arange(lo, lo + 3), 0, nd - 1)
                 out[bi, s, ti] = C[i, s, idx]

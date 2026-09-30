@@ -1,0 +1,22 @@
+{
+ "run": "models/dikdik-cls",
+ "fold": 0,
+ "row": "series",
+ "join": "add",
+ "plain": {
+  "auc": 0.8508902339450533,
+  "recorded": 0.8508902339450533,
+  "max_abs_vs_recorded": 2.9800415024539006e-08
+ },
+ "controls": {
+  "slots": {
+   "auc_per_seed": [
+    0.8508902339450533,
+    0.8508902339450533,
+    0.8508902339450533
+   ],
+   "auc_mean": 0.8508902339450533,
+   "delta_vs_plain": 0.0
+  }
+ }
+}

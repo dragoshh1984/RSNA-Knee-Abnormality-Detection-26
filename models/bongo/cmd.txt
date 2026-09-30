@@ -1,0 +1,1 @@
+scripts/train_lift3d_folds.py --folds 0 --tokens cache/lift3d_tokens_dinob_pca128 --batch 16 --eval-batch 16 --workers 4 --epochs 60 --patience 60 --out models/bongo --arm tamaraw --lr 3e-3 --readout 16 --topk 128 --token-drop 0.05 --slot-drop 0.075 --jitter-scale 0.5

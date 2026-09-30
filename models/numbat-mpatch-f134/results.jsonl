@@ -1,0 +1,15 @@
+{"variant": "R0", "seed": 0, "fold": 1, "val": 0.7858115335345796, "best_epoch": 40, "train": 0.8387905627359019}
+{"variant": "R0", "seed": 0, "fold": 3, "val": 0.8122833556944452, "best_epoch": 40, "train": 0.8318087470306752}
+{"variant": "R0", "seed": 0, "fold": 4, "val": 0.8076921242102238, "best_epoch": 39, "train": 0.8314624225354642}
+{"variant": "R0", "seed": 1, "fold": 1, "val": 0.7878807823934354, "best_epoch": 38, "train": 0.8470314540381766}
+{"variant": "R0", "seed": 1, "fold": 3, "val": 0.8141676836306071, "best_epoch": 38, "train": 0.8308613241295763}
+{"variant": "R0", "seed": 1, "fold": 4, "val": 0.8082999170113224, "best_epoch": 40, "train": 0.8407335798746386}
+{"variant": "R0", "seed": 2, "fold": 1, "val": 0.7882194155703411, "best_epoch": 40, "train": 0.839164037890045}
+{"variant": "R0", "seed": 2, "fold": 3, "val": 0.8120132604611423, "best_epoch": 38, "train": 0.8345175015375697}
+{"variant": "R0", "seed": 2, "fold": 4, "val": 0.8073804500483681, "best_epoch": 40, "train": 0.8391370319773227}
+{"variant": "R0", "seed": 3, "fold": 1, "val": 0.7868484562872421, "best_epoch": 40, "train": 0.8336640203351814}
+{"variant": "R0", "seed": 3, "fold": 3, "val": 0.8118259855330585, "best_epoch": 39, "train": 0.8314914705790661}
+{"variant": "R0", "seed": 3, "fold": 4, "val": 0.807533067843348, "best_epoch": 40, "train": 0.842115083906623}
+{"variant": "R0", "seed": 4, "fold": 1, "val": 0.7868734648700384, "best_epoch": 35, "train": 0.8439507697991863}
+{"variant": "R0", "seed": 4, "fold": 3, "val": 0.8125818625560068, "best_epoch": 40, "train": 0.8320324830040721}
+{"variant": "R0", "seed": 4, "fold": 4, "val": 0.808878511495822, "best_epoch": 37, "train": 0.8398697293162215}

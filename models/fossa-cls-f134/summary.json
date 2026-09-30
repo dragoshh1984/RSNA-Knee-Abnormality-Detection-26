@@ -1,0 +1,16 @@
+{
+ "FGATE": {
+  "hard": 0.6206733560890206,
+  "typical": 0.8209632518125684,
+  "cv_seed_mean": 0.8064159548350815,
+  "cv_seed_sd": 0.00028037139632060927,
+  "oof_seed_mean": NaN,
+  "per_fold_mean": {
+   "1": 0.7930048049323963,
+   "3": 0.8155569100806532,
+   "4": 0.8106861494921949
+  },
+  "params_k": 681.036,
+  "desc": "paired bank: learned per-triplet/channel gate (slot-conditioned), R0 pooling"
+ }
+}

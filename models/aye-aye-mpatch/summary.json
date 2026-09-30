@@ -1,0 +1,14 @@
+{
+ "FGATE_REG": {
+  "hard": 0.6317705812419636,
+  "typical": 0.8114445876251192,
+  "cv_seed_mean": 0.7996182507694404,
+  "cv_seed_sd": 0.0009137003490576786,
+  "oof_seed_mean": NaN,
+  "per_fold_mean": {
+   "0": 0.7996182507694404
+  },
+  "params_k": 681.036,
+  "desc": "FGATE + per-branch loss (0.5 each) + branch dropout p=0.2"
+ }
+}

@@ -1,0 +1,34 @@
+{
+ "per_fold": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8633036840507827,
+   "best_epoch": 26,
+   "n_holdout": 881
+  },
+  {
+   "fold": 1,
+   "best_holdout": 0.8531834523404664,
+   "best_epoch": 23,
+   "n_holdout": 834
+  },
+  {
+   "fold": 2,
+   "best_holdout": 0.8774252512736678,
+   "best_epoch": 20,
+   "n_holdout": 937
+  },
+  {
+   "fold": 3,
+   "best_holdout": 0.8660378631898857,
+   "best_epoch": 20,
+   "n_holdout": 885
+  },
+  {
+   "fold": 4,
+   "best_holdout": 0.8669383841106221,
+   "best_epoch": 18,
+   "n_holdout": 870
+  }
+ ]
+}

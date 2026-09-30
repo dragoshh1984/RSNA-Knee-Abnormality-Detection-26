@@ -1,0 +1,5 @@
+{"variant": "R0", "seed": 0, "fold": 0, "val": 0.7933902461503975, "best_epoch": 36, "train": 0.8458144811723961}
+{"variant": "R0", "seed": 1, "fold": 0, "val": 0.7925285643170977, "best_epoch": 40, "train": 0.8464395624093979}
+{"variant": "R0", "seed": 2, "fold": 0, "val": 0.7930434444705777, "best_epoch": 34, "train": 0.8479392826793096}
+{"variant": "R0", "seed": 3, "fold": 0, "val": 0.794628416772358, "best_epoch": 39, "train": 0.8435832642297658}
+{"variant": "R0", "seed": 4, "fold": 0, "val": 0.7934350577827183, "best_epoch": 39, "train": 0.8396043129178024}

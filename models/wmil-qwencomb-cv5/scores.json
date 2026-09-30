@@ -1,0 +1,86 @@
+{
+ "train": 0.9576580306857408,
+ "cv_overall": 0.8645968246098329,
+ "cv_sd": 0.007914068840826927,
+ "oof_pooled_rank": 0.8643505629047418,
+ "oof_pooled_raw": 0.8612021651863272,
+ "cv_per_fold": {
+  "fold0": 0.8641159794688894,
+  "fold1": 0.8514342120808708,
+  "fold2": 0.8763377722242801,
+  "fold3": 0.8656408813315801,
+  "fold4": 0.8654552779435439
+ },
+ "cv_per_label": {
+  "ACL": 0.8405883628091432,
+  "MCL": 0.8271342999961676,
+  "Medial Meniscus": 0.897103714954556,
+  "Lateral Meniscus": 0.8564778342177329,
+  "Medial OA": 0.8754160433599525,
+  "Lateral OA": 0.8269784442622267,
+  "PF OA": 0.8297842033598866,
+  "Effusion": 0.838211007321774,
+  "Synovitis": 0.8767086752013962,
+  "Baker's": 0.9080294124880112,
+  "Contusion": 0.8657719059801726,
+  "Fracture": 0.8922220782849054
+ },
+ "hard": 0.7021720719485841,
+ "typical": 0.8745300443258958,
+ "n_holdout": 4407,
+ "n_hard": 441,
+ "coverage": "5 folds",
+ "best_epochs": {
+  "fold0": 34,
+  "fold1": 24,
+  "fold2": 22,
+  "fold3": 23,
+  "fold4": 24
+ },
+ "wall_time_s": 32647,
+ "train_note": "train AUC at each fold's best epoch, scored against the Qwen-mix TRAINING targets",
+ "oof": 0.8643505629047418,
+ "hard_rank": 0.7069480222430808,
+ "typical_rank": 0.8775569988671977,
+ "gold58": 0.8945813871439131,
+ "cohort_note": "hard/typical = raw-pooled (register_folds); hard_rank/typical_rank = rank-within-fold pooled, the basis used for wmil-relabel-cv5",
+ "two_labelsets": {
+  "0": {
+   "old": 0.8641159794688894,
+   "new": 0.8786099501660884,
+   "status": "done",
+   "n": 881
+  },
+  "1": {
+   "old": 0.8514342120808708,
+   "new": 0.8607185587848486,
+   "status": "done",
+   "n": 834
+  },
+  "2": {
+   "old": 0.8763377722242801,
+   "new": 0.8867614923105748,
+   "status": "done",
+   "n": 937
+  },
+  "3": {
+   "old": 0.8656408813315801,
+   "new": 0.8774256469166718,
+   "status": "done",
+   "n": 885
+  },
+  "4": {
+   "old": 0.8654552779435439,
+   "new": 0.8812518822766187,
+   "status": "done",
+   "n": 870
+  }
+ },
+ "control": {
+  "run": "wmil-mlp-cv5",
+  "oof": 0.8617139812011659,
+  "hard": 0.7048513021640238,
+  "typical": 0.8752116297149103,
+  "gold": 0.8842855019172685
+ }
+}

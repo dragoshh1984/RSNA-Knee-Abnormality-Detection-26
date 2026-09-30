@@ -1,0 +1,1 @@
+scripts/train_margay_folds.py --folds 0 --lr 0.000141 --workers 4 --out models/margay --probe

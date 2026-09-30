@@ -1,0 +1,14 @@
+{
+ "campaign": "knn-memory",
+ "design": "posthoc-readout",
+ "base_run": "models/wmil-mlp-cv5",
+ "note": "kNN memory readout over the head's own 256-d window features: per label, the held-out study's top-32 windows per series vote with the mean label of their k=30 nearest TRAIN-fold windows (cosine); mean over 32 windows, mean over series. Memory = raw dump (cache/wmil_windows), fold-aware. Duplicate check passed (scripts/knn_memory_diag.py).",
+ "dump": "scripts/wmil_dump_windows.py --folds 0,1,2,3,4",
+ "gate": "scripts/knn_memory_gate.py --folds 0,1,2,3,4 --k 30",
+ "k": 30,
+ "tau": 0.05,
+ "readout": "knn_mean",
+ "k_eval": 6,
+ "topk": 32,
+ "mem_frac": 1.0
+}

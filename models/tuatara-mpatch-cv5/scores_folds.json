@@ -1,0 +1,29 @@
+{
+ "cv_mean": 0.8026931520999888,
+ "cv_sd": 0.010939043256893129,
+ "per_fold": {
+  "fold0": 0.794085780301277,
+  "fold1": 0.7856403015244514,
+  "fold2": 0.8141342091604811,
+  "fold3": 0.8106502774037614,
+  "fold4": 0.8089551921099737
+ },
+ "epochs": 40,
+ "img": 336,
+ "slices": null,
+ "seed": 2026,
+ "variant": {
+  "design": "stage2-bank",
+  "variant": "FSUM",
+  "desc": "paired bank: per-stream LN+proj, fixed 0.5 average, R0 pooling",
+  "bank": "featbank_dinov2b_pre_mpatch",
+  "bank2": "featbank_tipsv2b_pre_mpatch",
+  "seeds": "2026-2030 (5)",
+  "registered_seed": 2026,
+  "cv_seed_sd": 0.00047252322612695747,
+  "oof_seed_mean": 0.8024663001974955,
+  "hard_seed0": 0.6118237238969427,
+  "typical_seed0": 0.8172934705666517,
+  "params_k": 418.38
+ }
+}

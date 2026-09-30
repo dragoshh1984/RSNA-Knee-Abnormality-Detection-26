@@ -1,0 +1,32 @@
+{
+ "campaign": "knn-memory",
+ "design": "posthoc-stacker",
+ "variant": "stack all votes, all labels",
+ "prod": "models/wmil-mlp-cv5/oof.csv",
+ "features": [
+  "head",
+  "knn_mean_k30",
+  "soft_mean_k30",
+  "knn_max_k30",
+  "soft_max_k30"
+ ],
+ "cross_label": true,
+ "C_per_fold": {
+  "0": 0.3,
+  "1": 0.3,
+  "2": 0.3,
+  "3": 0.3,
+  "4": 0.3
+ },
+ "folds": [
+  0,
+  1,
+  2,
+  3,
+  4
+ ],
+ "ks": [
+  30
+ ],
+ "note": "Idea #1: nested leave-one-fold-out per-label logistic over fold-ranked head logits and kNN votes (knn/soft x mean/max) of ALL 12 labels. scripts/knn_stack_gate.py --save-run."
+}

@@ -1,0 +1,20 @@
+{
+ "design": "v2 + second-phase fine-tune (no architecture change)",
+ "what": "reload each fold's v2-dinobase-frozen6 checkpoint and train again with a DECAY-ONLY schedule at lr_new 3e-4 instead of a fresh OneCycle",
+ "backbone": "vit_base_patch14_dinov2.lvd142m",
+ "img": 336,
+ "meta": true,
+ "unfreeze_last": 6,
+ "lr_encoder": 8e-06,
+ "lr_new": 0.0003,
+ "lr_schedule": "cosine",
+ "k_train": 4,
+ "k_eval": 6,
+ "batch": 4,
+ "epochs": 60,
+ "patience": 10,
+ "seed": 2026,
+ "init_from": "models/v2-dinobase-frozen6/fold{fold}/best.pt",
+ "init_from_note": "PER-FOLD. A single checkpoint across folds would leak: the fold-k model trained on every other fold, so its weights carry those folds' val studies.",
+ "rerun": "uv run python scripts/train_v2_folds.py --backbone vit_base_patch14_dinov2.lvd142m --meta 1 --unfreeze-last 6 --lr-encoder 8e-6 --lr-new 3e-4 --lr-schedule cosine --k-train 4 --k-eval 6 --batch 4 --epochs 60 --patience 10 --init-from 'models/v2-dinobase-frozen6/fold{fold}/best.pt' --folds 0,1,2,3,4 --seed 2026 --out models/v2dinobase-phase2-cosine"
+}

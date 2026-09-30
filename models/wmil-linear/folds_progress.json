@@ -1,0 +1,16 @@
+{
+ "per_fold": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8583614810280266,
+   "best_epoch": 17,
+   "n_holdout": 881
+  },
+  {
+   "fold": 2,
+   "best_holdout": 0.8745021513456042,
+   "best_epoch": 18,
+   "n_holdout": 937
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "dragoshh1984/rsna-knee-phascoblend",
+ "title": "rsna knee phascoblend",
+ "code_file": "rsna-knee-phascoblend.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": false,
+ "machine_shape": "NvidiaTeslaT4",
+ "dataset_sources": [
+  "dragoshh1984/rsna-knee-phascogale-weights",
+  "dragoshh1984/rsna-knee-bharalcv5-weights",
+  "dragoshh1984/rsna-knee-code"
+ ],
+ "competition_sources": [
+  "rsna-knee-abnormality-detection"
+ ],
+ "model_sources": [
+  "metaresearch/dinov2/PyTorch/small/1"
+ ]
+}

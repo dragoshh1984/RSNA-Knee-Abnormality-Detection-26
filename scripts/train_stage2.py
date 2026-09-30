@@ -48,7 +48,7 @@ def macro_auc(y: np.ndarray, p: np.ndarray) -> float:
 
 
 class Bank:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, path2: Path | None = None):
         self.manifest = json.loads((path / "manifest.json").read_text())
         self.feats = np.load(path / "feats.npy", mmap_mode="r")
         self.mask = np.load(path / "mask.npy")
@@ -68,6 +68,28 @@ class Bank:
             # it does not apply here. Such banks are comparable only to each other.
             print(f"bank: PRETRAINED-FROZEN encoder {self.manifest.get('encoder')} — "
                   f"cross-fitting not required (nothing memorised)")
+        # Optional second bank: the model reads the two feature streams concatenated on the last
+        # axis, and `feat_split` says where to cut. Every other array must match exactly.
+        self.feats2, self.feat_split = None, None
+        if path2 is not None:
+            other = Bank(path2)
+            same = (other.uids == self.uids and other.k == self.k
+                    and np.array_equal(other.fold, self.fold) and np.array_equal(other.mask, self.mask)
+                    and np.array_equal(other.meta, self.meta) and np.array_equal(other.y, self.y))
+            if not same:
+                raise SystemExit(f"paired banks {path.name} / {path2.name} disagree on "
+                                 "studies, folds, mask, meta, labels or k")
+            self.feats2 = other.feats
+            self.feat_split = (self.feat_dim, other.feat_dim)
+            self.feat_dim += other.feat_dim
+            print(f"bank: PAIRED with {path2.name} -> feat split {self.feat_split}")
+
+    def take(self, idx, pos) -> np.ndarray:
+        """(len(idx), S, len(pos), feat_dim) float16, streams concatenated when paired."""
+        f = np.asarray(self.feats[idx])[:, :, pos]
+        if self.feats2 is not None:
+            f = np.concatenate([f, np.asarray(self.feats2[idx])[:, :, pos]], axis=-1)
+        return f
 
     def spread(self, k_use: int, rng=None, jitter: bool = False) -> np.ndarray:
         """``k_use`` positions spread across the cached ``k``, monotonic.
@@ -90,9 +112,8 @@ class Bank:
 
     def batch(self, idx, k_use: int, rng, dev):
         """Sample ``k_use`` of the cached ``k`` triplets — the only augmentation left."""
-        f = np.asarray(self.feats[idx])                        # (b, S, K, d)
-        if k_use < self.k:
-            f = f[:, :, self.spread(k_use, rng, jitter=True)]
+        pos = self.spread(k_use, rng, jitter=True) if k_use < self.k else np.arange(self.k)
+        f = self.take(idx, pos)                                # (b, S, k_use, d)
         return (torch.from_numpy(f.astype(np.float32)).to(dev),
                 torch.from_numpy(self.mask[idx] > 0.5).to(dev),
                 torch.from_numpy(self.meta[idx]).to(dev),
@@ -107,19 +128,24 @@ def run_fold(bank: Bank, variant: str, fold: int, seed: int, args, dev):
 
     model = stage2.build(variant, feat_dim=bank.feat_dim, d=args.d,
                          n_slot=bank.mask.shape[1], n_meta=bank.meta.shape[2],
-                         drop=args.dropout, feat_drop=args.feat_drop).to(dev)
+                         drop=args.dropout, feat_drop=args.feat_drop,
+                         feat_split=bank.feat_split).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
     lossf = nn.BCEWithLogitsLoss()
 
-    best, best_ep, best_p, best_tr = -1.0, -1, None, None
+    best, best_ep, best_p, best_tr, best_extra = -1.0, -1, None, None, {}
+    yva = (bank.y[va] > 0.5).astype(int)
     for ep in range(1, args.epochs + 1):
         model.train()
         perm = rng.permutation(tr)
         for b0 in range(0, len(perm), args.batch):
             idx = np.sort(perm[b0:b0 + args.batch])
             f, m, mt, y = bank.batch(idx, args.k_train, rng, dev)
-            loss = lossf(model(f, m, mt), (y > 0.5).float())
+            yt = (y > 0.5).float()
+            loss = lossf(model(f, m, mt), yt)
+            for za in getattr(model, "aux_logits", []):   # fusion per-branch losses, if enabled
+                loss = loss + model.aux * lossf(za, yt)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -129,14 +155,24 @@ def run_fold(bank: Bank, variant: str, fold: int, seed: int, args, dev):
         model.eval()
         with torch.no_grad():
             pv = predict(model, bank, va, args, dev)
-            v = macro_auc((bank.y[va] > 0.5).astype(int), pv)
+            v = macro_auc(yva, pv)
+            gate = model.pop_gate_stats() if hasattr(model, "pop_gate_stats") else {}
             if v > best:
                 sub = rng.choice(tr, min(len(tr), 1200), replace=False)
                 pt = predict(model, bank, np.sort(sub), args, dev)
                 best, best_ep = v, ep
                 best_p = pv
                 best_tr = macro_auc((bank.y[np.sort(sub)] > 0.5).astype(int), pt)
-    return best, best_ep, best_tr, best_p, va
+                best_extra = dict(gate)
+                if hasattr(model, "ablate"):
+                    # Usage by removal, at the val-optimal epoch: held-out AUC with each stream gone.
+                    for which in ("b1", "b2"):
+                        model.ablate = which
+                        best_extra[f"val_ablate_{which}"] = macro_auc(yva, predict(model, bank, va, args, dev))
+                    model.ablate = None
+                if hasattr(model, "pop_gate_stats"):
+                    model.pop_gate_stats()                   # discard the train-subset pass
+    return best, best_ep, best_tr, best_p, va, best_extra
 
 
 @torch.no_grad()
@@ -146,8 +182,7 @@ def predict(model, bank, idx, args, dev):
     take = bank.spread(args.k_eval)
     for b0 in range(0, len(idx), args.batch_eval):
         sel = idx[b0:b0 + args.batch_eval]
-        f = np.asarray(bank.feats[sel])[:, :, take]
-        f = torch.from_numpy(f.astype(np.float32)).to(dev)
+        f = torch.from_numpy(bank.take(sel, take).astype(np.float32)).to(dev)
         m = torch.from_numpy(bank.mask[sel] > 0.5).to(dev)
         mt = torch.from_numpy(bank.meta[sel]).to(dev)
         logits = model(f, m, mt)
@@ -160,6 +195,8 @@ def predict(model, bank, idx, args, dev):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bank", type=Path, default=PROJECT / "cache" / "featbank_v2dino_v1")
+    ap.add_argument("--bank2", type=Path, default=None,
+                    help="second pretrained-frozen bank, same studies/k: fusion variants and concat R0")
     ap.add_argument("--variants", default="R0,H1,H2,H3,H4,H5,H6")
     ap.add_argument("--seeds", type=int, default=5)
     ap.add_argument("--folds", default="0,1,2,3,4")
@@ -177,7 +214,7 @@ def main() -> None:
     args = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    bank = Bank(args.bank)
+    bank = Bank(args.bank, args.bank2)
     args.out.mkdir(parents=True, exist_ok=True)
     jsonl = open(args.out / "results.jsonl", "a", buffering=1)   # incremental: a crash still reports
 
@@ -196,7 +233,7 @@ def main() -> None:
     for variant in variants:
         n_par = sum(p.numel() for p in stage2.build(
             variant, feat_dim=bank.feat_dim, d=args.d, n_slot=bank.mask.shape[1],
-            n_meta=bank.meta.shape[2]).parameters())
+            n_meta=bank.meta.shape[2], feat_split=bank.feat_split).parameters())
         print(f"=== {variant}: {stage2.DESCRIPTIONS[variant]} ({n_par/1e3:.0f}k params) ===")
         seed_means, per_fold_all, oof_by_seed = [], {f: [] for f in folds}, []
         for seed in range(args.seeds):
@@ -204,12 +241,22 @@ def main() -> None:
             vals, trains = [], []
             t0 = time.time()
             for f in folds:
-                v, ep, tr_auc, pv, va = run_fold(bank, variant, f, 2026 + seed, args, dev)
+                v, ep, tr_auc, pv, va, extra = run_fold(bank, variant, f, 2026 + seed, args, dev)
                 # rank within fold before pooling: fold models have different score scales
                 oof[va] = pd.DataFrame(pv).rank(pct=True).to_numpy()
                 vals.append(v); trains.append(tr_auc); per_fold_all[f].append(v)
                 jsonl.write(json.dumps({"variant": variant, "seed": seed, "fold": f,
-                                        "val": v, "best_epoch": ep, "train": tr_auc}) + "\n")
+                                        "val": v, "best_epoch": ep, "train": tr_auc, **extra}) + "\n")
+                # Held-out predictions at the val-optimal epoch, one row per (study, seed), appended
+                # per fold so a partial run still leaves them. Raw probabilities; rank within fold
+                # before pooling folds, as above.
+                pdf = pd.DataFrame(pv, columns=[f"pred__{t}" for t in TARGETS])
+                pdf.insert(0, "seed", seed); pdf.insert(0, "fold", f)
+                pdf.insert(0, "StudyInstanceUID", [bank.uids[i] for i in va])
+                for j, t in enumerate(TARGETS):
+                    pdf[f"true__{t}"] = (bank.y[va, j] > 0.5).astype(int)
+                ppath = args.out / f"preds_val_{variant}.csv"
+                pdf.to_csv(ppath, mode="a", header=not ppath.exists(), index=False)
             yb = (bank.y > 0.5).astype(int)
             # An OOF pooled over a subset of folds leaves the rest of the array at zero and
             # scores ~0.5, which reads like a broken model rather than a partial run.
@@ -221,10 +268,11 @@ def main() -> None:
                   f"train {np.mean(trains):.4f} · {time.time()-t0:.0f}s · "
                   f"folds {' '.join(f'{v:.4f}' for v in vals)}")
             if seed == 0:
-                summary.setdefault(variant, {})["hard"] = (
-                    macro_auc(yb[is_hard], oof[is_hard]) if full else float("nan"))
-                summary[variant]["typical"] = (
-                    macro_auc(yb[~is_hard], oof[~is_hard]) if full else float("nan"))
+                # Cohorts over the studies actually scored, so a fold-subset screen still reports
+                # its tail (ranks are within-fold, so pooling a subset of folds is valid).
+                scored = np.isin(bank.fold, folds)
+                summary.setdefault(variant, {})["hard"] = macro_auc(yb[scored & is_hard], oof[scored & is_hard])
+                summary[variant]["typical"] = macro_auc(yb[scored & ~is_hard], oof[scored & ~is_hard])
 
         summary[variant].update({
             "cv_seed_mean": float(np.mean(seed_means)),

@@ -1,0 +1,14 @@
+{
+ "FSUM": {
+  "hard": 0.5767087214084827,
+  "typical": 0.8324336321665583,
+  "cv_seed_mean": 0.8141342091604811,
+  "cv_seed_sd": 0.0012598095108398756,
+  "oof_seed_mean": NaN,
+  "per_fold_mean": {
+   "2": 0.8141342091604811
+  },
+  "params_k": 418.38,
+  "desc": "paired bank: per-stream LN+proj, fixed 0.5 average, R0 pooling"
+ }
+}

@@ -1,0 +1,15 @@
+{
+ "campaign": "xview",
+ "arm": "bontebok-wmil-shufgeom",
+ "base": "wmil-mlp-cv5",
+ "design": "stacking diagnostic",
+ "head": "lift3d_tenrec_stack.head, per-label logistic, C nested (inner leave-one-fold-out)",
+ "prod": "models/wmil-mlp-cv5/oof.csv",
+ "features": "cache/embeddings/xview_bontebok_wmil_shufgeom",
+ "topk": 16,
+ "seed": 2026,
+ "geometry": "donor pose (shuffled-geometry control)",
+ "windows": "k6 triplet centres of the babirusa every-slice dump (approximates production k6 windows)",
+ "deploy": "k6 window logits already computed; lift + 48 features + logistic on CPU",
+ "labels": "report_labels_v2 (true__* of the production OOF)"
+}

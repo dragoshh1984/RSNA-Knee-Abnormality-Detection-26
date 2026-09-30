@@ -1,0 +1,48 @@
+{
+ "cv_mean": 0.8381938774599323,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold4": 0.8381938774599323
+ },
+ "per_fold_detail": [
+  {
+   "fold": 4,
+   "best_holdout": 0.8381938774599323,
+   "best_epoch": 37,
+   "last_epoch": 60,
+   "last_holdout": 0.8326133965784731,
+   "train_clean_best": 0.9139847336183721,
+   "hard": 0.6912663321787275,
+   "typical": 0.8494127668311341,
+   "n_holdout": 870,
+   "sec": 6611
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": "all",
+ "seed": 2026,
+ "wall_time_s": 6624,
+ "variant": {
+  "design": "lift3d",
+  "arm": "markhor-f4",
+  "family": "tamaraw",
+  "token_cache": "cache/lift3d_tokens_dinob_pca128",
+  "encoder": "vit_base_patch14_dinov2.lvd142m frozen",
+  "pca": "PCA-128 (explained 0.8251882270016853)",
+  "grid": "32^3 @ 4.5 mm",
+  "batch": 16,
+  "lr": 0.003,
+  "head_lr_mult": 1.0,
+  "wd": 0.02,
+  "slot_drop": 0.15,
+  "token_drop": 0.1,
+  "jitter": true,
+  "jitter_scale": 1.0,
+  "readout": "top-16 of 8^3",
+  "patience": 60,
+  "labels": "read_labels(); 58/4407 studies fully annotated (gold)",
+  "overfit": 0,
+  "mixed_position_rule": "ref-slot centre; slots >100 mm away absent"
+ }
+}

@@ -1,0 +1,22 @@
+{
+ "run": "models/kea-wmil",
+ "fold": 0,
+ "row": "free",
+ "join": "reweight",
+ "plain": {
+  "auc": 0.8654829063953006,
+  "recorded": 0.8654829063953006,
+  "max_abs_vs_recorded": 2.9769134490820193e-08
+ },
+ "controls": {
+  "slots": {
+   "auc_per_seed": [
+    0.8654625115075932,
+    0.8654767374502188,
+    0.8654935581361934
+   ],
+   "auc_mean": 0.8654776023646685,
+   "delta_vs_plain": -5.304030632036216e-06
+  }
+ }
+}

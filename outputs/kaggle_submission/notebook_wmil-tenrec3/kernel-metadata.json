@@ -1,0 +1,22 @@
+{
+ "id": "dragoshh1984/rsna-knee-wmil-tenrec3",
+ "title": "rsna knee wmil tenrec3",
+ "code_file": "rsna-knee-wmil-tenrec3.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": false,
+ "machine_shape": "NvidiaTeslaT4",
+ "dataset_sources": [
+  "dragoshh1984/rsna-knee-wmil-weights",
+  "dragoshh1984/rsna-knee-tenrec-weights",
+  "dragoshh1984/rsna-knee-code"
+ ],
+ "competition_sources": [
+  "rsna-knee-abnormality-detection"
+ ],
+ "model_sources": [
+  "metaresearch/dinov2/PyTorch/small/1"
+ ]
+}

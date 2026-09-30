@@ -1,0 +1,13 @@
+{
+ "campaign": "lift3d",
+ "note": "tenrec-tta: STACKING DIAGNOSTIC - fold-aware per-label logistic (nested C) over [models/wmil-mlp-cv5-tta/oof.csv logit + 48 babirusa cross-plane consensus features of wmil-mlp-cv5 every-slice patch logits + slot presence]; NEEDS every-slice wmil inference at deploy",
+ "img": null,
+ "slices_per_slot": null,
+ "epochs": 0,
+ "seed": 2026,
+ "design": "stacking diagnostic",
+ "head": "per-label logistic, nested C",
+ "prod": "models/wmil-mlp-cv5-tta/oof.csv",
+ "features": "cache/embeddings/lift3d_babirusa_consensus",
+ "deploy": "needs every-slice wmil inference (babirusa consensus)"
+}

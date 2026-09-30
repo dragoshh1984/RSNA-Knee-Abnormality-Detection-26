@@ -1,0 +1,20 @@
+{
+ "campaign": "tips-fusion",
+ "note": "frozen DINOv2-B + TIPSv2-B mean patch tokens, per-stream LN+proj, fixed 0.5 average",
+ "img": 336,
+ "slices_per_slot": null,
+ "epochs": 40,
+ "seed": 2026,
+ "design": "stage2-bank",
+ "variant": "FSUM",
+ "desc": "paired bank: per-stream LN+proj, fixed 0.5 average, R0 pooling",
+ "bank": "featbank_dinov2b_pre_mpatch",
+ "bank2": "featbank_tipsv2b_pre_mpatch",
+ "seeds": "2026-2030 (5)",
+ "registered_seed": 2026,
+ "cv_seed_sd": 0.00047252322612695747,
+ "oof_seed_mean": 0.8024663001974955,
+ "hard_seed0": 0.6118237238969427,
+ "typical_seed0": 0.8172934705666517,
+ "params_k": 418.38
+}

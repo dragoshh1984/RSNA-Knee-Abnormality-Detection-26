@@ -1,0 +1,16 @@
+{
+ "FFILM": {
+  "hard": 0.6281815420096226,
+  "typical": 0.8190571997448632,
+  "cv_seed_mean": 0.8060059619137585,
+  "cv_seed_sd": 0.0009794074067279528,
+  "oof_seed_mean": NaN,
+  "per_fold_mean": {
+   "1": 0.7900427296728026,
+   "3": 0.8181348703437296,
+   "4": 0.8098402857247432
+  },
+  "params_k": 549.964,
+  "desc": "paired bank: stream 2 FiLM-modulates stream 1 (identity at init), R0 pooling"
+ }
+}

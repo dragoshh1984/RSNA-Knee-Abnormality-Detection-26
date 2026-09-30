@@ -1,0 +1,29 @@
+{
+ "cv_mean": 0.8077036376824838,
+ "cv_sd": 0.01113129450186064,
+ "per_fold": {
+  "fold0": 0.7996319703843431,
+  "fold1": 0.7908084893663376,
+  "fold2": 0.8212094382540709,
+  "fold3": 0.8166626630414285,
+  "fold4": 0.8102056273662388
+ },
+ "epochs": 40,
+ "img": 336,
+ "slices": null,
+ "seed": 2026,
+ "variant": {
+  "design": "stage2-bank",
+  "variant": "FGATE_REG",
+  "desc": "FGATE + per-branch loss (0.5 each) + branch dropout p=0.2",
+  "bank": "featbank_dinov2b_pre",
+  "bank2": "featbank_tipsv2b_pre",
+  "seeds": "2026-2030 (5)",
+  "registered_seed": 2026,
+  "cv_seed_sd": 0.00036536920011711823,
+  "oof_seed_mean": 0.8074373579026359,
+  "hard_seed0": 0.6178356230019458,
+  "typical_seed0": 0.8217962638555679,
+  "params_k": 681.036
+ }
+}

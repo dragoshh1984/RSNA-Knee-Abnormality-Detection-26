@@ -50,6 +50,10 @@ def find_all_packages(base="/kaggle/input") -> dict:
         members = man.get("members") or []
         if members and members[0].get("kind") == "dualstage_v2":
             found[man["system"]] = (Path(root), man)
+        elif man.get("kind") == "sil_latent":
+            # The text-aligned latent member is NOT a StudyNetV2: a frozen tower + a small head. It declares the
+            # same pixel group (336 px x 24 slices), so it rides the SAME chunked decode as everything else.
+            found[man["system"]] = (Path(root), man)
     return found
 
 
@@ -77,8 +81,24 @@ def find_package(base="/kaggle/input", system: str = "v2dino") -> Path:
 def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_STUDIES,
                     precision: str | None = None, only_folds: list | None = None,
                     sequential: bool = False,
-                    batch: int = 4, log=print, tta: bool = False):
+                    batch: int = 4, log=print, tta: bool = False,
+                    probes: list | None = None, knn: bool = False, cache_builder=None,
+                    rank_scope: str = "chunk", tta_by_system: dict | None = None):
     """-> (study_ids, {system: rank_matrix}) for several StudyNetV2 packages at once.
+
+    ``cache_builder`` replaces ``build_cache`` (same signature and return) for each chunk; None keeps
+    ``build_cache``. `lift3d.infer3d.Lift3DSystem.cache_builder` uses it to serve the 2D cache from the
+    3D branch's full decode, so a 2D + 3D blend decodes every slice once.
+
+    ``tta_by_system`` gives ONE system its own view list, overriding ``tta`` for that system only:
+    ``{"wmil": infer_v2.TTA_VIEWS, "bharalcv5": None}`` runs full TTA on the window-MIL half and a single
+    view on the anchored half. A value of None means no TTA for that system. This exists because runtime is
+    multiplicative across a blend: 10 members x 16 triplets overran the 9 h cap on submission 56341143, and the
+    only way to keep TTA in a two-system blend is to spend the triplet budget unevenly.
+
+    ``rank_scope`` "chunk" (default, what every earlier notebook ran) ranks each member's probabilities within its
+    chunk; "all" keeps them raw and ranks each member once over ALL studies - the per-label ranking the OOF blend
+    sweeps use (`lift3d.infer3d.predict_blend` passes it).
 
     **The decode is shared.** Every StudyNetV2 package built from the same cache declares the
     same pixel group (336 px x 24 slices), so decoding once and running every system's members
@@ -94,6 +114,12 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
     from rsna_baseline.data import annotate, build_cache, lat_of, pick_slots, walk
     from rsna_baseline.inference.package import adopt_config_globals
 
+    if rank_scope not in ("chunk", "all"):
+        raise ValueError(f"rank_scope must be 'chunk' or 'all', got {rank_scope!r}")
+    tta_by_system = dict(tta_by_system or {})
+    stray = sorted(set(tta_by_system) - set(want))
+    if stray:
+        raise ValueError(f"tta_by_system names system(s) not in the blend: {stray}")
     avail = find_all_packages(base)
     missing = [w for w in want if w not in avail]
     if missing:
@@ -102,6 +128,10 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
     # Selected by name rather than "everything mounted": a stray package must not silently
     # join the blend and change the weighting.
     picked = [(w, *avail[w]) for w in want]
+    sil_picked = [(w, p, m) for (w, p, m) in picked if m.get("kind") == "sil_latent"]
+    picked = [(w, p, m) for (w, p, m) in picked if m.get("kind") != "sil_latent"]
+    if not picked:
+        raise RuntimeError("at least one StudyNetV2 package is needed; the latent member shares its decode")
     groups = {json.dumps(infer_v2.pixel_group_of(m), sort_keys=True) for _, _, m in picked}
     if len(groups) != 1:
         raise RuntimeError(f"systems declare {len(groups)} different pixel groups; a shared "
@@ -126,12 +156,17 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
     # costing one extra full decode (~1758 s at 1322 studies) and capping residency at the
     # largest single system. Same predictions either way; only the schedule differs.
     if sequential and len(picked) > 1:
+        if knn or probes:
+            raise NotImplementedError("sequential mode does not carry probes / kNN memory")
         merged, studies_ref = {}, None
         for one in picked:
             log(f"=== sequential: {one[0]} ===")
             st_i, acc_i = predict_systems(dev, [one[0]], base=base, chunk=chunk, batch=batch,
                                           log=log, tta=tta, precision=precision,
-                                          only_folds=only_folds, sequential=False)
+                                          only_folds=only_folds, sequential=False,
+                                          cache_builder=cache_builder, rank_scope=rank_scope,
+                                          tta_by_system={k: v for k, v in tta_by_system.items()
+                                                         if k == one[0]})
             if studies_ref is None:
                 studies_ref = st_i
             elif list(st_i) != list(studies_ref):
@@ -141,6 +176,7 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
 
     t0 = time.time()
     loaded = {}
+    sil_cache: dict = {}
     for name, pkg, man in picked:
         log(f"{name}: {len(man['members'])} member(s) at {pkg}, CV {man['cv_mean']:.4f}")
         mods = []
@@ -158,19 +194,71 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
         loaded[name] = (man, mods)
     log(f"readied {sum(len(v[1]) for v in loaded.values())} member(s) in {time.time()-t0:.0f}s")
 
+    # Which members carry an in-network xview arm (anchored queries): they need per-token geometry per chunk.
+    xv_members = {}
+    for name, (_, mods) in loaded.items():
+        for m, mod in mods:
+            if getattr(mod, "xv_lq", None) is None and getattr(mod, "xv_block", None) is None \
+                    and getattr(mod, "xv_pos", None) is None:
+                continue
+            from .xview import XviewConfig
+            xv = m["config"].get("xview") or {}
+            if not xv:
+                raise RuntimeError(f"member {m['id']} was built with an xview arm but its config carries no "
+                                   f"'xview' block; the deploy geometry cannot be configured")
+            xv_members[m["id"]] = XviewConfig(**xv)
+    if xv_members:
+        log(f"xview arms need deploy geometry: {sorted(xv_members)}")
+
+    # Frozen-encoder linear probes ride the SAME decode: they read the chunk's pixel cache after
+    # the members do, at no extra DICOM cost. Raw probabilities are accumulated (not ranked per
+    # chunk) and returned under `probe:<tag>`; the caller ranks once over the whole test set.
+    fps = []
+    if probes:
+        from .frozen_probe import FrozenProbe, find_frozen_packages
+        avail = find_frozen_packages(base)
+        for tag in probes:
+            if tag not in avail:
+                raise FileNotFoundError(f"frozen probe {tag!r} not mounted; found {sorted(avail)}")
+            fp = FrozenProbe(avail[tag][0], avail[tag][1], dev, log=log)
+            fp.check_fingerprint(log)
+            fps.append(fp)
+    probe_raw = {fp.tag: np.zeros((len(studies), len(TARGETS)), np.float64) for fp in fps}
+
+    # kNN memory readout (models/knn-memory-wmil): each wmil member votes against its OWN fold's
+    # training windows, from one extra (k_eval=6, untransformed) pass — the view the OOF used.
+    # Raw scores are accumulated like the probes and ranked once by the caller.
+    knn_mem, kman = {}, None
+    if knn:
+        from .knn_memory import HostMemory, find_memory_package, knn_member_scores
+        if "wmil" not in loaded:
+            raise RuntimeError("knn=True needs the wmil system")
+        kpkg, kman = find_memory_package(base)
+        for m, _ in loaded["wmil"][1]:
+            fe = next((e for e in kman["folds"] if int(e["fold"]) == int(m["fold"])), None)
+            if fe is None:
+                raise FileNotFoundError(f"no kNN memory for wmil fold {m['fold']}")
+            knn_mem[m["id"]] = HostMemory(kpkg / fe["file"], fe, log=log)
+        log(f"knn memory: {len(knn_mem)} fold memories, k={kman['k']}, top-{kman['topk']}, "
+            f"k_eval={kman['k_eval']}, frac={kman['frac']}")
+    knn_raw = {mid: np.zeros((len(studies), len(TARGETS)), np.float64) for mid in knn_mem}
+
     n_t = len(TARGETS)
     # Per-member, not pre-summed: the time guard below may drop a member after the first
     # chunk, and a mean is only recoverable if each member's contribution is still separable.
     # Cost is n_members x n_studies x 12 float64 - under 1 MB for five members at 1322 studies.
     per_member = {name: {m["id"]: np.zeros((len(studies), n_t), np.float64)
                          for m, _ in mods} for name, (_, mods) in loaded.items()}
+    # The latent member is a single "member" under its own system name, so the existing per-system mean works.
+    for _n, _p, _m in sil_picked:
+        per_member[_n] = {_n: np.zeros((len(studies), n_t), np.float64)}
 
     n_chunks = (len(studies) + chunk - 1) // chunk
     for c0 in range(0, len(studies), chunk):
         block = studies[c0:c0 + chunk]
         t0 = time.time()
-        st, C, M = build_cache({s: slot_map[s] for s in block}, plane_map, lat_map,
-                               f"v2 chunk {c0 // chunk + 1}")
+        st, C, M = (cache_builder or build_cache)({s: slot_map[s] for s in block}, plane_map, lat_map,
+                                                  f"v2 chunk {c0 // chunk + 1}")
         if list(st) != block:
             raise RuntimeError("build_cache reordered the chunk's studies")
         ND = infer_v2.distinct_counts(C, M)
@@ -178,22 +266,81 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
         idx = np.arange(len(block))
         t_dec = time.time() - t0
 
+        # Per-token 3D geometry for the anchored query arms, from the headers of the files this decode ordered.
+        # Built once per chunk and shared by every member that needs it (they share k_eval and the decode).
+        xgeo_of = {}
+        if xv_members:
+            from . import xview_deploy
+            t_g = time.time()
+            geom = xview_deploy.geometry_for_chunk(block, slot_map, lat_map, M, ND, log=log)
+            for mid, xcfg in xv_members.items():
+                xgeo_of[mid] = xview_deploy.DeployXgeo(geom, xcfg, dev)
+            log(f"  xview geometry for {len(xgeo_of)} member(s) in {time.time() - t_g:.0f}s")
+
+        for name, pkg, man_s in sil_picked:
+            from . import infer_sil
+            sm = sil_cache.get(name)
+            if sm is None:
+                sm = infer_sil.build_member(pkg / man_s["head"], dev)
+                infer_sil.load_encoder_weights(sm, torch.load(pkg / man_s["tower"], map_location="cpu"))
+                got = infer_sil.fingerprint(sm, dev)
+                if abs(got - float(man_s["fingerprint"])) > 1e-3:
+                    raise RuntimeError(f"{name}: fingerprint {got:.6f} != manifest {man_s['fingerprint']:.6f}")
+                log(f"  {name}: latent member ready, fingerprint ok ({got:.4f})")
+                sil_cache[name] = sm
+            ps = infer_sil.predict_member(sm, C, ND, M, idx, dev, batch=batch, n_target=n_t)
+            per_member[name][name][c0:c0 + len(block)] = \
+                pd.DataFrame(ps).rank(pct=True).to_numpy() if rank_scope == "chunk" else ps
+
         for name, (man, mods) in loaded.items():
             # Metadata is normalised with each package's OWN frozen training statistics.
             META = infer_v2.apply_meta(raw, M, man["meta_stats"])
             k_eval = int(mods[0][0]["config"]["k_eval"])
-            if tta:
-                vs = ", ".join(f"k={k}/{t.__name__ if t else 'none'}"
-                               for k, t in infer_v2.TTA_VIEWS)
-                log(f"  {name}: TTA on -> {len(infer_v2.TTA_VIEWS)} views [{vs}]")
+            if name in tta_by_system:
+                views = tta_by_system[name] or [(k_eval, None)]
+                vs = ", ".join(f"k={k}/{t.__name__ if t else 'none'}" for k, t in views)
+                # One "unit" = one member forwarding one triplet, measured at 0.059 h over the whole test set.
+                # Printed so the Kaggle log states the run's projected cost before it has spent it.
+                units = sum(k for k, _ in views) * len(mods)
+                log(f"  {name}: per-system policy -> {len(views)} view(s) [{vs}], "
+                    f"{units} member-triplet unit(s) ~ {units * 0.059:.1f} h")
+            else:
+                views = None
+                if tta:
+                    pol = (infer_v2.TTA_VIEWS_K_ONLY if any(m["id"] in xgeo_of for m, _ in mods)
+                           else infer_v2.TTA_VIEWS)
+                    vs = ", ".join(f"k={k}/{t.__name__ if t else 'none'}" for k, t in pol)
+                    log(f"  {name}: TTA on -> {len(pol)} views [{vs}]"
+                        + ("  (k-only: this system carries per-token geometry)"
+                           if pol is infer_v2.TTA_VIEWS_K_ONLY else ""))
             for m, mod in mods:
                 p = infer_v2.predict_member(mod, C, ND, META, M, idx, dev,
                                             k_eval=k_eval, batch=batch, n_target=n_t,
-                                            tta=tta,
+                                            tta=tta, tta_views=views,
                                             precision=precision
-                                            or m["config"].get("precision", "fp32"))
+                                            or m["config"].get("precision", "fp32"),
+                                            xgeo=xgeo_of.get(m["id"]))
                 per_member[name][m["id"]][c0:c0 + len(block)] = \
-                    pd.DataFrame(p).rank(pct=True).to_numpy()
+                    pd.DataFrame(p).rank(pct=True).to_numpy() if rank_scope == "chunk" else p
+
+        for fp in fps:
+            tp = time.time()
+            probe_raw[fp.tag][c0:c0 + len(block)] = fp.run_chunk(C, M)
+            log(f"  probe:{fp.tag}: {len(block)} studies in {time.time() - tp:.0f}s")
+
+        if knn_mem:
+            tk = time.time()
+            man_w, mods_w = loaded["wmil"]
+            META_w = infer_v2.apply_meta(raw, M, man_w["meta_stats"])
+            for m, mod in mods_w:
+                dm = knn_mem[m["id"]].to(dev)
+                knn_raw[m["id"]][c0:c0 + len(block)] = knn_member_scores(
+                    mod, C, ND, META_w, M, idx, dev, dm, k_eval=int(kman["k_eval"]),
+                    batch=batch, topk=int(kman["topk"]), k=int(kman["k"]))
+                del dm
+                if dev.type == "cuda":
+                    torch.cuda.empty_cache()
+            log(f"  knn: {len(block)} studies x {len(mods_w)} member(s) in {time.time() - tk:.0f}s")
 
         t_chunk = time.time() - t0
         del C, M, ND, raw
@@ -229,6 +376,7 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
                         if m["id"] not in kept_ids:
                             infer_v2.release(mod, dev)
                             per_member[name].pop(m["id"], None)
+                            knn_raw.pop(m["id"], None)
                     loaded[name] = (man, keep)
                     log(f"    {name}: kept folds {sorted(m['fold'] for m, _ in keep)} "
                         f"(highest holdout)")
@@ -238,9 +386,38 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
         for _, mod in mods:
             infer_v2.release(mod, dev)
         stack = [per_member[name][m["id"]] for m, _ in mods]
+        if rank_scope == "all":
+            stack = [pd.DataFrame(s).rank(pct=True).to_numpy() for s in stack]
         acc[name] = np.mean(stack, axis=0)
         log(f"{name}: blended {len(stack)} member(s)")
+    for name, _p, _m in sil_picked:
+        # One member, so the per-system mean is the member itself; rank it globally when asked, exactly as the
+        # StudyNetV2 systems above are ranked, or the two halves would be on different scales in the blend.
+        v = per_member[name][name]
+        acc[name] = pd.DataFrame(v).rank(pct=True).to_numpy() if rank_scope == "all" else v
+        log(f"{name}: latent member done")
+    for fp in fps:
+        acc[f"probe:{fp.tag}"] = probe_raw[fp.tag]          # RAW probabilities, see above
+        infer_v2.release(fp.enc, dev)
+    if knn_raw:
+        acc["probe:knn"] = np.mean([knn_raw[k_] for k_ in sorted(knn_raw)], axis=0)   # RAW
+        log(f"knn: averaged {len(knn_raw)} member memory score(s)")
     return studies, acc
+
+
+def blend_with_probes(rank_sys: np.ndarray, acc: dict, weights: dict) -> np.ndarray:
+    """(rank_sys + Σ w_t · rank(probe_t)) / (1 + Σ w_t) — the registered blends' arithmetic.
+
+    `rank_sys` is a system's per-column rank matrix from `predict_system`; each probe's raw
+    probabilities are ranked once over the whole test set here (the OOF blends ranked within
+    fold, which is the same operation at the granularity available at test time).
+    """
+    out = rank_sys.astype(np.float64).copy(); tot = 1.0
+    for tag, w in weights.items():
+        pr = pd.DataFrame(acc[f"probe:{tag}"]).rank(pct=True).to_numpy()
+        out += w * pr; tot += w
+        print(f"probe {tag}: weight {w}")
+    return out / tot
 
 
 def blend_systems(acc: dict, weights: dict | None = None) -> np.ndarray:
@@ -262,11 +439,16 @@ def blend_systems(acc: dict, weights: dict | None = None) -> np.ndarray:
 
 def predict_system(dev, base="/kaggle/input", chunk: int = CHUNK_STUDIES,
                    precision: str | None = None, only_folds: list | None = None,
-                   batch: int = 4, log=print, system: str = "v2dino", tta: bool = False):
-    """-> (study_ids, rank_matrix (n_study, 12)) for one system. Thin wrapper."""
+                   batch: int = 4, log=print, system: str = "v2dino", tta: bool = False,
+                   probes: list | None = None, knn: bool = False):
+    """-> (study_ids, rank_matrix (n_study, 12)) for one system. Thin wrapper.
+    With ``probes`` or ``knn``, returns (study_ids, rank_matrix, acc) so the caller can blend
+    (the kNN memory scores sit in ``acc['probe:knn']``, so `blend_with_probes` applies as is)."""
     studies, acc = predict_systems(dev, [system], base=base, chunk=chunk,
                                    precision=precision, only_folds=only_folds,
-                                   batch=batch, log=log, tta=tta)
+                                   batch=batch, log=log, tta=tta, probes=probes, knn=knn)
+    if probes or knn:
+        return studies, acc[system], acc
     return studies, acc[system]
 
 
@@ -276,19 +458,11 @@ def _check_fingerprint(model, dev, m, log) -> None:
     Weights load into a *slightly* wrong architecture without complaint far more often than
     is comfortable. The fingerprint turns that from a quiet scoring loss into a stop.
     """
-    from .v2data import META_COLS
     fp = m.get("fingerprint")
     if not fp:
         log(f"  {m['id']}: no fingerprint recorded, skipping check")
         return
-    img = int(m["config"]["img"])
-    g = torch.Generator().manual_seed(1234)
-    imgs = torch.randint(0, 255, (1, 6, int(fp["k"]), 3, img, img),
-                         generator=g, dtype=torch.uint8)
-    present = torch.ones(1, 6, dtype=torch.bool)
-    meta = torch.zeros(1, 6, len(META_COLS))
-    with torch.no_grad():
-        out = model(imgs.to(dev), present.to(dev), meta.to(dev)).float().cpu().numpy()
+    out = infer_v2.fingerprint_forward(model, dev, int(m["config"]["img"]), k=int(fp["k"])).numpy()
     got = float(out.sum())
     if abs(got - float(fp["sum"])) > 1e-2:
         raise RuntimeError(f"{m['id']}: fingerprint mismatch — recorded {fp['sum']:.4f}, "

@@ -1,0 +1,20 @@
+{
+ "campaign": "tips-fusion",
+ "note": "frozen DINOv2-B + TIPSv2-B CLS, learned per-triplet gate, no per-branch loss or dropout",
+ "img": 336,
+ "slices_per_slot": null,
+ "epochs": 40,
+ "seed": 2026,
+ "design": "stage2-bank",
+ "variant": "FGATE",
+ "desc": "paired bank: learned per-triplet/channel gate (slot-conditioned), R0 pooling",
+ "bank": "featbank_dinov2b_pre",
+ "bank2": "featbank_tipsv2b_pre",
+ "seeds": "2026-2030 (5)",
+ "registered_seed": 2026,
+ "cv_seed_sd": 0.0004077211123108156,
+ "oof_seed_mean": 0.8077822241993899,
+ "hard_seed0": 0.6179995450400556,
+ "typical_seed0": 0.8219295758772426,
+ "params_k": 681.036
+}

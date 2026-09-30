@@ -1,0 +1,29 @@
+{
+ "cv_mean": 0.8014207796925931,
+ "cv_sd": 0.011054285074049972,
+ "per_fold": {
+  "fold0": 0.7934051458986298,
+  "fold1": 0.7846263129753027,
+  "fold2": 0.8157521140123688,
+  "fold3": 0.8081420840449629,
+  "fold4": 0.805178241531701
+ },
+ "epochs": 40,
+ "img": 336,
+ "slices": null,
+ "seed": 2026,
+ "variant": {
+  "design": "stage2-bank",
+  "variant": "R0",
+  "desc": "reference: mean over triplets, masked mean over slots, linear readout",
+  "bank": "featbank_dinov2b_pre",
+  "bank2": null,
+  "seeds": "2026-2030 (5)",
+  "registered_seed": 2026,
+  "cv_seed_sd": 0.0004528702279334808,
+  "oof_seed_mean": 0.8011650246123526,
+  "hard_seed0": 0.6141388862237207,
+  "typical_seed0": 0.8161923088713775,
+  "params_k": 219.98
+ }
+}

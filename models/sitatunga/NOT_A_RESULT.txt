@@ -1,0 +1,3 @@
+NOT A RESULT: scale-imbalanced, stopped at epoch 2 (2026-09-14 15:4x, coordinator).
+The unit-norm olinguito half was ~0.09% of the concat token's squared norm (raw PCA-128 median L2 norm 32.8), so the projected channels were near-silent at the adapter.
+Relaunched as tucotuco with --olinguito-scale 23.

@@ -1,0 +1,58 @@
+{
+ "cv_mean": 0.8776667879268498,
+ "cv_sd": 0.007003119353383817,
+ "per_fold": {
+  "fold0": 0.8794291374122102,
+  "fold1": 0.8684900747940637,
+  "fold2": 0.889783325145836,
+  "fold3": 0.8751838462377163,
+  "fold4": 0.8754475560444228
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8794291374122102,
+   "best_epoch": 0,
+   "n_holdout": 881,
+   "C": 0.01
+  },
+  {
+   "fold": 1,
+   "best_holdout": 0.8684900747940637,
+   "best_epoch": 0,
+   "n_holdout": 834,
+   "C": 0.01
+  },
+  {
+   "fold": 2,
+   "best_holdout": 0.889783325145836,
+   "best_epoch": 0,
+   "n_holdout": 937,
+   "C": 0.01
+  },
+  {
+   "fold": 3,
+   "best_holdout": 0.8751838462377163,
+   "best_epoch": 0,
+   "n_holdout": 885,
+   "C": 0.01
+  },
+  {
+   "fold": 4,
+   "best_holdout": 0.8754475560444228,
+   "best_epoch": 0,
+   "n_holdout": 870,
+   "C": 0.01
+  }
+ ],
+ "epochs": 0,
+ "seed": null,
+ "wall_time_s": 8,
+ "variant": {
+  "design": "stacking diagnostic",
+  "head": "per-label logistic, nested C",
+  "prod": "models/wmil-mlp-cv5/oof.csv",
+  "features": "cache/embeddings/lift3d_babirusa_consensus",
+  "deploy": "needs every-slice wmil inference (babirusa consensus)"
+ }
+}

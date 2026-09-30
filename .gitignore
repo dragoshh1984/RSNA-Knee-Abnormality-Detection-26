@@ -2,14 +2,33 @@
 __pycache__/
 *.pyc
 .venv/
-.ruff_cache/
-uv.lock
+.ruff_cache/*
+# ...except the small frozen artifacts every result depends on (split, cohort, label sets):
+!cache/folds_k5_reporthash.csv
+!cache/hard_cohort_ids.json
+!cache/cell_weights_flags_v2.csv
+!cache/label_suspicion_v1.csv
+!cache/label_suspicion_v1.summary.json
+!cache/labels_lexicon_v1/
+!cache/labels_oribi/
+!cache/labels_qwen38_rubric_v1/
+cache/labels_qwen38_rubric_v1/raw.jsonl
 
 # ---- data (symlink to the 247 GB Kaggle mount) ----
 data
 
 # ---- heavy artifacts: never in git ----
-cache/
+cache/*
+# ...except the small frozen artifacts every result depends on (split, cohort, label sets):
+!cache/folds_k5_reporthash.csv
+!cache/hard_cohort_ids.json
+!cache/cell_weights_flags_v2.csv
+!cache/label_suspicion_v1.csv
+!cache/label_suspicion_v1.summary.json
+!cache/labels_lexicon_v1/
+!cache/labels_oribi/
+!cache/labels_qwen38_rubric_v1/
+cache/labels_qwen38_rubric_v1/raw.jsonl
 *.pt
 *.pth
 *.npz
@@ -30,9 +49,15 @@ outputs/kaggle_submission/code_dataset/*
 
 # ---- models/: keep run metadata, drop weights & prediction dumps ----
 models/**/*.csv
+# per-step logs and rendered reports are large; epoch curves, configs and scores stay
+models/**/*_steps.jsonl
+models/**/report.html
 models/repr-compare/
 eval_dashboard/manifest.json
 
 # ---- logs & transient state ----
 *.log
 .claude/scheduled_tasks.lock
+
+# ---- large rendered visualisations ----
+docs/query_attention_*

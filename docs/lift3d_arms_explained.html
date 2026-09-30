@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D Lift Arms</title>
+<style>
+:root{--bg:#fbfaf7;--fg:#1d2327;--mut:#5f6b73;--card:#fff;--line:#d9d6cf;--a:#2f6f9f;--b:#b5652b;--c:#4c8a55;--d:#8a4c86;--hl:#fff3d6}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15181b;--fg:#e6e3dc;--mut:#9aa4ab;--card:#1d2226;--line:#384047;--a:#6fa8d6;--b:#e09a62;--c:#7fbf88;--d:#c18cbc;--hl:#3a3222}}
+:root[data-theme="dark"]{--bg:#15181b;--fg:#e6e3dc;--mut:#9aa4ab;--card:#1d2226;--line:#384047;--a:#6fa8d6;--b:#e09a62;--c:#7fbf88;--d:#c18cbc;--hl:#3a3222}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;padding-inline:16px;padding-block:24px 60px}
+main{max-width:980px;margin:0 auto}
+h1{font-size:1.7rem;margin:.2em 0}h2{font-size:1.2rem;margin:2em 0 .4em;border-bottom:1px solid var(--line);padding-bottom:.25em}
+h3{font-size:1.02rem;margin:1.4em 0 .3em}
+.mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.tag{display:inline-block;font-size:.75rem;padding:1px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut);margin-left:6px;vertical-align:2px}
+.fig{overflow-x:auto}svg{display:block;max-width:100%;height:auto}
+svg text{fill:var(--fg);font:12px system-ui,sans-serif}svg .m{fill:var(--mut);font-size:11px}
+svg .box{fill:var(--card);stroke:var(--line);stroke-width:1.2}
+svg .A{stroke:var(--a)}svg .B{stroke:var(--b)}svg .C{stroke:var(--c)}svg .D{stroke:var(--d)}
+svg .arr{stroke:var(--mut);stroke-width:1.4;fill:none;marker-end:url(#ah)}
+table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{color:var(--mut);font-weight:600}.num{text-align:right;font-variant-numeric:tabular-nums}
+.tw{overflow-x:auto}tr.hl td{background:var(--hl)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:720px){.grid2{grid-template-columns:1fr}}
+code{font-size:.88em}
+</style>
+</head>
+<body>
+<main>
+<h1>3D lift experiments</h1>
+<p class="mut">RSNA knee · fold-0 screens · updated 2026-09-13 21:40. One page per question: what each arm is, drawn, with its result so far.</p>
+
+<div class="card">
+<b>The question.</b> The production model (window-MIL) looks at each MRI series on its own and never lines planes up. These arms test whether <b>putting all series into one shared 3D knee grid</b> helps, so that a sagittal and a coronal image of the same spot can be read together.
+</div>
+
+<h2>1 · Shared input (every arm)</h2>
+<div class="fig card">
+<svg viewBox="0 0 940 210" role="img" aria-label="shared token pipeline">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor" style="color:#8a949b"/></marker></defs>
+<!-- series stacks -->
+<g transform="translate(10,30)">
+ <text x="0" y="-10">6 MRI series / study</text>
+ <g class="A"><rect class="box A" x="0" y="10" width="46" height="46"/><rect class="box A" x="6" y="4" width="46" height="46"/><rect class="box A" x="12" y="-2" width="46" height="46"/></g>
+ <text x="70" y="30" class="m">SAG ×3</text>
+ <rect class="box B" x="0" y="80" width="46" height="46"/><rect class="box B" x="6" y="74" width="46" height="46"/>
+ <text x="70" y="104" class="m">COR ×2</text>
+ <rect class="box C" x="0" y="140" width="46" height="30"/><text x="70" y="160" class="m">AX ×1</text>
+</g>
+<path class="arr" d="M130,105 H175"/>
+<rect class="box" x="180" y="70" width="150" height="70" rx="8"/>
+<text x="192" y="96">DINOv2-B, frozen</text><text x="192" y="114" class="m">every slice as a</text><text x="192" y="129" class="m">3-slice RGB triplet, 336 px</text>
+<path class="arr" d="M330,105 H375"/>
+<g transform="translate(380,55)">
+ <rect class="box" x="0" y="0" width="100" height="100"/>
+ <g stroke="var(--line)"><path d="M25,0V100M50,0V100M75,0V100M0,25H100M0,50H100M0,75H100"/></g>
+ <text x="0" y="118" class="m">24×24 tokens / slice</text>
+</g>
+<path class="arr" d="M485,105 H530"/>
+<rect class="box" x="535" y="70" width="140" height="70" rx="8"/>
+<text x="547" y="96">PCA 768 → 128</text><text x="547" y="114" class="m">label-free, fitted once</text><text x="547" y="129" class="m">keeps 82.5 % variance</text>
+<path class="arr" d="M675,90 C720,60 740,50 780,50"/>
+<path class="arr" d="M675,120 C720,150 740,160 780,160"/>
+<rect class="box A" x="785" y="22" width="148" height="56" rx="8"/><text x="797" y="45">A · lift to 3D grid</text><text x="797" y="63" class="m">tamaraw family</text>
+<rect class="box B" x="785" y="132" width="148" height="56" rx="8"/><text x="797" y="155">B · keep per slice</text><text x="797" y="173" class="m">quoll · margay</text>
+</svg>
+<p class="mut" style="margin:.4em 0 0">Tokens are cached once (100 GB), so nothing here trains the image encoder. The arms differ only in what happens after the cache.</p>
+<p class="mut" style="margin:.4em 0 0"><b>Slices per series:</b> every slice of the series is used, not a fixed number. Median 30, 95th percentile 44, max 320. "6 series" is the maximum: on average 4.6 of the 6 slots are present per study. That is ≈154 slices, so ≈154 × 576 = ~89 k tokens per study (20,130 series, 678,385 slices over 4,407 studies). The production 2D model instead picks 24 slices per series and scores 6 triplet windows per series.</p>
+</div>
+
+<h3>How the lift works</h3>
+<div class="fig card">
+<svg viewBox="0 0 940 230" role="img" aria-label="lift into canonical grid">
+<g transform="translate(20,30)">
+ <text x="0" y="-8">each series has its own pose (DICOM header)</text>
+ <polygon class="box A" points="20,40 110,20 110,150 20,170"/><text x="30" y="190" class="m">sagittal stack</text>
+ <polygon class="box B" points="140,60 250,60 270,150 160,150"/><text x="160" y="190" class="m">coronal stack</text>
+</g>
+<path class="arr" d="M320,115 H380"/>
+<text x="318" y="100" class="m">sample tokens</text><text x="318" y="140" class="m">at each voxel</text>
+<g transform="translate(400,25)">
+ <polygon class="box" points="40,40 190,40 230,10 80,10"/>
+ <polygon class="box" points="40,40 190,40 190,180 40,180"/>
+ <polygon class="box" points="190,40 230,10 230,150 190,180"/>
+ <g stroke="var(--line)"><path d="M77.5,40V180M115,40V180M152.5,40V180M40,75H190M40,110H190M40,145H190"/></g>
+ <circle cx="115" cy="110" r="6" fill="var(--b)"/>
+ <text x="0" y="200">32 × 32 × 32 voxels · 4.5 mm · 144 mm cube</text>
+</g>
+<g transform="translate(680,40)">
+ <text x="0" y="0">one voxel holds, per series:</text>
+ <rect class="box A" x="0" y="15" width="220" height="24" rx="4"/><text x="8" y="32" class="m">SAG_FLUID_FS token (128)</text>
+ <rect class="box A" x="0" y="44" width="220" height="24" rx="4"/><text x="8" y="61" class="m">SAG_T1 token (128)</text>
+ <rect class="box B" x="0" y="73" width="220" height="24" rx="4"/><text x="8" y="90" class="m">COR_FLUID_FS token (128)</text>
+ <text x="8" y="115" class="m">… 6 slots, + "is it covered?" mask</text>
+ <text x="0" y="148">Right knees are mirrored so every</text><text x="0" y="164">knee has the same orientation.</text>
+</g>
+</svg>
+<p class="mut" style="margin:.4em 0 0">Checked before any training: the geometry reproduces the 2D cache bit for bit, and sagittal-vs-coronal intensity agreement beats a wrong-study control on 199/199 studies.</p>
+</div>
+
+<h2>2 · The arms</h2>
+
+<h3>quoll <span class="tag">control · no geometry</span></h3>
+<div class="grid2">
+<div class="fig card"><svg viewBox="0 0 440 210" role="img" aria-label="quoll">
+<text x="0" y="16">each series separately — never in 3D</text>
+<g transform="translate(0,30)">
+ <rect class="box B" x="0" y="0" width="80" height="44" rx="4"/><text x="8" y="26" class="m">series tokens</text>
+ <rect class="box B" x="0" y="54" width="80" height="44" rx="4"/><text x="8" y="80" class="m">series tokens</text>
+ <text x="30" y="118" class="m">×6</text>
+ <path class="arr" d="M85,49 H120"/>
+ <rect class="box" x="125" y="22" width="92" height="54" rx="6"/><text x="133" y="44">tiny MLP</text><text x="133" y="62" class="m">per token</text>
+ <path class="arr" d="M218,49 H250"/>
+ <rect class="box" x="255" y="22" width="80" height="54" rx="6"/><text x="263" y="44">top 1.2 %</text><text x="263" y="62" class="m">per series</text>
+ <path class="arr" d="M336,49 H365"/>
+ <rect class="box" x="370" y="22" width="66" height="54" rx="6"/><text x="378" y="44">max</text><text x="378" y="62" class="m">over 6</text>
+ <text x="0" y="160" class="m">≈ 28 k params · same readout idea as production,</text><text x="0" y="176" class="m">but on frozen, compressed tokens</text>
+</g></svg></div>
+<div class="card"><b>What it answers:</b> how far do the same tokens get <i>without</i> 3D placement? Every 3D arm is compared against it.
+<p><b>Fold 0:</b> <b>0.8002</b> (best epoch 44 / 60) · hard 0.6307<br>
+<span class="mut">Learning rate 8.9e-4 (range-tested). Stalled at 0.80 from epoch 29 on.</span></p></div>
+</div>
+
+<h3>tamaraw <span class="tag">3D lift · lr 1e-3</span> · anoa <span class="tag">lr 2.3e-4</span> · markhor <span class="tag">lr 3e-3</span></h3>
+<div class="fig card"><svg viewBox="0 0 940 200" role="img" aria-label="tamaraw network">
+<g transform="translate(0,20)">
+ <rect class="box A" x="0" y="40" width="110" height="80" rx="6"/><text x="10" y="66">6 lifted grids</text><text x="10" y="84" class="m">128 ch @ 32³ each</text><text x="10" y="100" class="m">+ masks</text>
+ <path class="arr" d="M112,80 H145"/>
+ <rect class="box" x="150" y="45" width="112" height="70" rx="6"/><text x="160" y="70">adapter</text><text x="160" y="88" class="m">128→32 per slot,</text><text x="160" y="103" class="m">concat → 199 ch</text>
+ <path class="arr" d="M264,80 H297"/>
+ <rect class="box" x="302" y="20" width="120" height="120" rx="6"/><text x="312" y="45">3D ResNet</text><text x="312" y="62" class="m">64 ch @ 32³</text>
+ <rect class="box" x="432" y="40" width="90" height="80" rx="6"/><text x="442" y="62" class="m">96 ch @ 16³</text>
+ <rect class="box" x="532" y="55" width="70" height="50" rx="6"/><text x="540" y="84" class="m">128 @ 8³</text>
+ <path class="arr" d="M604,80 H637"/>
+ <rect class="box" x="642" y="45" width="118" height="70" rx="6"/><text x="652" y="70">12 scores per</text><text x="652" y="88">voxel (8³ = 512)</text><text x="652" y="104" class="m">each ≈ 18 mm</text>
+ <path class="arr" d="M762,80 H795"/>
+ <rect class="box" x="800" y="45" width="132" height="70" rx="6"/><text x="810" y="70">mean of top 16</text><text x="810" y="88" class="m">voxels per label</text><text x="810" y="104" class="m">→ study probability</text>
+ <text x="302" y="170" class="m">3.75 M params · same net for all three arms · only the peak learning rate differs</text>
+</g></svg></div>
+
+<div class="grid2">
+<div class="fig card"><svg viewBox="0 0 440 210" role="img" aria-label="one-cycle learning rate">
+<text x="0" y="16">one-cycle schedule, 60 epochs (log scale)</text>
+<g transform="translate(40,30)">
+ <path d="M0,150 H380 M0,0 V150" stroke="var(--line)"/>
+ <text x="-36" y="18" class="m">3e-3</text><text x="-36" y="58" class="m">1e-3</text><text x="-36" y="100" class="m">2e-4</text>
+ <text x="0" y="168" class="m">ep 0</text><text x="50" y="168" class="m">~9</text><text x="355" y="168" class="m">60</text>
+ <path d="M0,70 C30,30 45,14 57,14 C150,24 260,90 380,150" fill="none" stroke="var(--d)" stroke-width="2"/>
+ <path d="M0,110 C30,70 45,54 57,54 C150,64 260,120 380,150" fill="none" stroke="var(--b)" stroke-width="2"/>
+ <path d="M0,146 C30,116 45,98 57,98 C150,108 260,140 380,150" fill="none" stroke="var(--c)" stroke-width="2"/>
+ <text x="120" y="26" fill="var(--d)">markhor 3e-3</text><text x="120" y="70" fill="var(--b)">tamaraw 1e-3</text><text x="120" y="112" fill="var(--c)">anoa 2.3e-4</text>
+</g></svg></div>
+<div class="card"><b>What they answer:</b> your question, "is the learning rate wrong?". The range test picked 2.3e-4 (anoa); tamaraw's 1e-3 was at the edge of instability. markhor tests the high side directly.
+<table style="margin-top:.5em"><tr><th>arm</th><th class="num">fold 0</th><th>state</th></tr>
+<tr class="hl"><td>anoa</td><td class="num"><b>0.8169</b></td><td>done · hard 0.6545</td></tr>
+<tr><td>tamaraw</td><td class="num">0.7394*</td><td>rerun queued (was stopped at ep 14 by mistake)</td></tr>
+<tr><td>markhor</td><td class="num">–</td><td>running since 21:13</td></tr></table>
+<p class="mut" style="margin:.4em 0 0">* partial run, not comparable: anoa made most of its gains after epoch 14.</p></div>
+</div>
+
+<h3>bongo <span class="tag">anoa + finer readout + less regularisation</span></h3>
+<div class="grid2">
+<div class="fig card"><svg viewBox="0 0 440 200" role="img" aria-label="bongo readout">
+<text x="0" y="16">readout moved one level up</text>
+<g transform="translate(0,30)">
+ <rect class="box" x="0" y="20" width="90" height="80" rx="6"/><text x="10" y="54" class="m">96 @ 16³</text>
+ <rect class="box" x="0" y="118" width="70" height="44" rx="6"/><text x="8" y="144" class="m">128 @ 8³</text>
+ <path class="arr" d="M72,140 C110,140 110,90 140,70"/><text x="96" y="160" class="m">upsample ×2</text>
+ <path class="arr" d="M92,60 H140"/>
+ <circle cx="152" cy="62" r="11" class="box"/><text x="147" y="67">+</text>
+ <path class="arr" d="M165,62 H200"/>
+ <rect class="box C" x="205" y="30" width="110" height="64" rx="6"/><text x="214" y="54">16³ = 4,096</text><text x="214" y="72" class="m">voxels · ≈ 9 mm</text>
+ <path class="arr" d="M317,62 H345"/>
+ <rect class="box" x="350" y="30" width="86" height="64" rx="6"/><text x="358" y="54">top 128</text><text x="358" y="72" class="m">(same 3.1 %)</text>
+</g></svg></div>
+<div class="card"><b>What it answers:</b> does anything else fix the gap? Several changes at once, split up only if it helps.
+<ul style="margin:.4em 0;padding-left:1.2em">
+<li>finer readout: 9 mm voxels instead of 18 mm, since tears are small</li>
+<li>dropout and jitter halved</li>
+<li>head learns 10× faster</li></ul>
+<p class="mut" style="margin:0">Queued after the tamaraw rerun (~00:25).</p></div>
+</div>
+
+<h3>margay <span class="tag">compression vs readout</span></h3>
+<div class="grid2">
+<div class="fig card"><svg viewBox="0 0 440 210" role="img" aria-label="margay">
+<text x="0" y="16">PCA-128 tokens → production-style 2D head</text>
+<g transform="translate(0,30)">
+ <rect class="box B" x="0" y="20" width="90" height="70" rx="6"/><text x="8" y="46">6 windows</text><text x="8" y="64" class="m">per series,</text><text x="8" y="79" class="m">128-d tokens</text>
+ <path class="arr" d="M92,55 H122"/>
+ <rect class="box D" x="127" y="10" width="130" height="90" rx="6"/><text x="137" y="34">pangolin's head</text><text x="137" y="52" class="m">256-d MLP per patch</text><text x="137" y="68" class="m">+ slot + metadata</text><text x="137" y="84" class="m">verified: exact match</text>
+ <path class="arr" d="M259,55 H289"/>
+ <rect class="box" x="294" y="20" width="70" height="70" rx="6"/><text x="302" y="46">top 32</text><text x="302" y="64" class="m">windows</text>
+ <path class="arr" d="M366,55 H392"/>
+ <rect class="box" x="396" y="20" width="42" height="70" rx="6"/><text x="402" y="60">max</text>
+ <text x="0" y="140" class="m">If it scores ≈ 0.834 (pangolin): quoll's readout was the loss.</text>
+ <text x="0" y="158" class="m">If it scores ≈ 0.80 (quoll): the 768→128 compression was.</text>
+</g></svg></div>
+<div class="card"><b>What it answers:</b> quoll sits 0.034 below pangolin (same frozen encoder, full 768-d tokens). Two things differ: the token compression and the readout. margay changes only the tokens.
+<p class="mut" style="margin:.5em 0 0">Parity check passed: fed pangolin's own tokens, it reproduces pangolin exactly (max diff 0.0). Queued after the fold-2 runs.</p></div>
+</div>
+
+<h3>anoa-f2 · quoll-f2 <span class="tag">fold-2 confirmation</span></h3>
+<div class="card">Same two models, run on fold 2. They check that the geometry gain (anoa − quoll = <b>+0.0167</b>, hard +0.0238) holds on a second fold. Queued to start about 02:00; you can drop them before then. If markhor or the tamaraw rerun beats anoa by ≥ 0.004, the 3D run uses that learning rate instead.</div>
+
+<h2>3 · Results so far (fold 0, 881 studies)</h2>
+<div class="tw card"><table>
+<tr><th>arm</th><th>what it is</th><th class="num">train</th><th class="num">val</th><th class="num">hard</th><th class="num">typical</th></tr>
+<tr class="hl"><td><b>anoa</b></td><td>3D lift, lr 2.3e-4</td><td class="num">0.8852</td><td class="num"><b>0.8169</b></td><td class="num">0.6545</td><td class="num">0.8297</td></tr>
+<tr><td>quoll</td><td>no geometry</td><td class="num">0.8823</td><td class="num">0.8002</td><td class="num">0.6307</td><td class="num">0.8145</td></tr>
+<tr><td>tamaraw (partial)</td><td>3D lift, lr 1e-3, stopped at ep 14</td><td class="num">–</td><td class="num">0.7394</td><td class="num">0.5352</td><td class="num">0.7527</td></tr>
+<tr><td class="mut">pangolin</td><td class="mut">reference: frozen encoder, 768-d, 2D windows</td><td class="num">–</td><td class="num">0.8343</td><td class="num">–</td><td class="num">–</td></tr>
+<tr><td class="mut">wmil-mlp-cv5</td><td class="mut">production, fine-tuned encoder</td><td class="num">–</td><td class="num">0.8649</td><td class="num">–</td><td class="num">–</td></tr>
+</table></div>
+
+<div class="fig card"><svg viewBox="0 0 940 150" role="img" aria-label="per-label geometry effect">
+<text x="0" y="16">where 3D placement helps (anoa − quoll, AUC per label)</text>
+<g transform="translate(150,30)">
+ <path d="M300,0 V110" stroke="var(--mut)"/>
+ <text x="-150" y="12" class="m">ACL</text><rect x="300" y="2" width="156" height="12" fill="var(--c)"/><text x="462" y="12" class="m">+0.052</text>
+ <text x="-150" y="30" class="m">Medial meniscus</text><rect x="300" y="20" width="156" height="12" fill="var(--c)"/><text x="462" y="30" class="m">+0.052</text>
+ <text x="-150" y="48" class="m">Lateral meniscus</text><rect x="300" y="38" width="129" height="12" fill="var(--c)"/><text x="435" y="48" class="m">+0.043</text>
+ <text x="-150" y="66" class="m">OA (3 labels)</text><rect x="300" y="56" width="105" height="12" fill="var(--c)"/><text x="411" y="66" class="m">+0.031…+0.038</text>
+ <text x="-150" y="84" class="m">Synovitis</text><rect x="225" y="74" width="75" height="12" fill="var(--b)"/><text x="170" y="84" class="m">−0.025</text>
+ <text x="-150" y="102" class="m">Effusion</text><rect x="150" y="92" width="150" height="12" fill="var(--b)"/><text x="95" y="102" class="m">−0.050</text>
+</g></svg>
+<p class="mut" style="margin:.2em 0 0">Structures defined by <i>where</i> they sit gain; diffuse fluid findings lose. One fold only: a +0.0167 gap is about 3.8× the single-fold noise, but it is not yet a result.</p></div>
+
+<h2>4 · Planned next, not started</h2>
+<div class="tw card"><table>
+<tr><th>arm</th><th>idea</th></tr>
+<tr><td>sifaka</td><td>tamaraw on tokens from the fine-tuned production encoder instead of the frozen one (one token cache per fold)</td></tr>
+<tr><td>serow</td><td>cheap fusion: the 3D model's voxel scores join production's max as a 7th member</td></tr>
+<tr><td>takahe</td><td>main fusion: every 2D window also reads the 3D feature grid at its own position in the knee</td></tr>
+<tr><td>olinguito</td><td>label-free alignment: a small projection trained so the same point seen by different series gives similar tokens (today a sagittal and a coronal token of the same point agree only 0.25–0.43)</td></tr>
+<tr><td>addax</td><td>reslice before encoding: resample every series into the grid's own planes first, so all tokens of a point describe the same cut</td></tr>
+<tr><td>dhole</td><td>lift the fine-tuned model's 12-label probability maps instead of raw tokens (after the training-free babirusa check passes)</td></tr>
+</table></div>
+<p class="mut">Source of truth: <code>NEXT_STEPS_3d_lift.md</code> · runs in the eval explorer under campaign <code>lift3d</code>.</p>
+</main>

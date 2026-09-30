@@ -5,6 +5,449 @@ what & why, result. Newest first.
 
 ---
 
+## 2026-09-14 — tenrec submission kit (wmil ×5 + babirusa consensus + per-fold heads): parity PASS 5/5 folds; not uploaded
+
+**What / why.** Coordinator request: deploy the 3D agent's `tenrec` stacker in two variants, (a) consensus from every
+3rd slice (OOF 0.8744) and (b) from the production band (OOF 0.8765), vs wmil k6 0.8617.
+- **Code:**
+  - `src/lift3d/infer_tenrec.py` imports the decode (`infer3d.iter_decoded` / `batch_manifest` / `fill_2d`), the wmil
+    member path (`infer_v2`), `lift3d_babirusa_consensus.study_features` and `lift3d_tenrec_stack.design`.
+  - Only the dump's per-slice forward is restated (its script imports monitor_hook unguarded).
+  - `infer3d`'s decode iterator moved to module level: a pure refactor; markhor ×5 GPU verify re-run, probabilities and
+    tokens identical.
+- **Heads:** per-fold heads, fold-k head applied to wmil member k (`weights_wmil` checkpoints are byte-identical to
+  wmil-mlp-cv5). Why:
+  - Each fold-k head is exactly the head that produced fold-k's OOF, so the deploy path is gated against the scored
+    OOF.
+  - Every head was fit on single-model out-of-fold maps, the same kind of map each member produces on test studies.
+  - A full-data refit was not scored.
+  - The step3 / band heads were REFIT (their runs were `--no-write`): per-fold AUCs reproduce the recorded ones exactly
+    (|Δ| 0.0, C = 0.01 on every fold); fold 0 equals the script's `head()`; the numpy application equals
+    `predict_proba` (2e-16). `scripts/package_tenrec_heads.py` → `outputs/kaggle_submission/weights_tenrec/` (165 kB).
+- **Members:** head applied per member, then per-member pct ranks over all test studies averaged (rank scope "all").
+
+**Parity** (`scripts/verify_tenrec_package.py`, GPU fp32, 16 held-out studies per fold, only that fold's member; gate
+mean |Δp| < 1e-4, max < 1e-3):
+
+| fold | k6 vs recorded (max) | logits vs dump (mean / max) | step3 head vs OOF mean / max | band head vs OOF mean / max | features max | pass |
+|---|---|---|---|---|---|---|
+| 0 | 1.2e-7 | 1.2e-6 / 0.0078 | 1.3e-7 / 1.8e-6 | 1.2e-7 / 3.0e-6 | 1.2e-5 | ✅ |
+| 1 | 1.3e-7 | 9.5e-7 / 0.0078 | 9.4e-8 / 1.6e-6 | 5.1e-8 / 1.1e-6 | 7.3e-6 | ✅ |
+| 2 | 1.8e-7 | 9.6e-7 / 0.0078 | 1.2e-7 / 1.4e-6 | 8.8e-8 / 2.2e-6 | 1.6e-5 | ✅ |
+| 3 | 7.7e-8 | 1.4e-6 / 0.0078 | 1.6e-7 / 5.4e-6 | 4.9e-8 / 1.4e-6 | 8.7e-6 | ✅ |
+| 4 | 1.5e-7 | 9.5e-7 / 0.0039 | 2.0e-7 / 1.8e-6 | 1.4e-7 / 2.5e-6 | 1.6e-5 | ✅ |
+
+- Slot presence identical everywhere. The head-parameter control is ~1e-16.
+- **Residual source:** the runtime-features-only control equals the head residual, and the runtime-k6-only control is
+  ~4e-9. So the residual comes from the per-slice logits: fp32 at a different batch size than the dump, stored fp16
+  (max = one fp16 step).
+- **GPU memory exceeded the ≤ 2 GB limit:** torch reserved 1.99 GB, and the timing run was sampled at 2,948 MiB per
+  nvidia-smi.
+
+**Cost** (`scripts/tenrec_timing.py`, one member, 16 fold-0 studies, shared RTX 5090, dump chunk 8, k6 batch 1):
+- k6: 0.084–0.093 s/study (27.8 images).
+- step3 dump: 0.195 s (53.9 images, ×2.32 k6 time).
+- band dump: 0.300 s (84.2 images, ×3.24).
+- consensus features: 0.05 CPU-s per study per member.
+
+**T4 projection** (NOT measured): k6 0.714 s/study-member (wmil ×5 1.8 h anchor), dump = k6 × local ratio, decode
+1.20 × 1,758 s, features × 1.5.
+- **(a) step3 ≈ 5.1 h:** k6 1.31 + dump 3.04 + decode 0.59 + features 0.14 + fixed 0.04.
+- **(b) band ≈ 6.3 h:** dump 4.25.
+- Both under TIME_BUDGET 8 h.
+
+**CPU smoke:** both notebooks on the 3 local studies give 3 rows, 0 nulls; 5/5 wmil fingerprints each.
+
+---
+
+## 2026-09-14 — Audit: `kaggle_v2`'s per-chunk ranking costs ≈ 0.001 macro AUC in every single-system notebook
+
+**What / why.** Found while matching the 3D blend to the OOF definition.
+- **What the default does:** `predict_systems` defaults to rank_scope "chunk". It ranks EACH MEMBER's probabilities
+  (TTA views already averaged) per label within 384-study chunks of the sorted-UID test list, then averages the
+  members.
+- **What reaches the submission:** `write_submission`'s global rank is monotone, so the column is a global rank of
+  member-averaged within-chunk ranks. That holds for every `kaggle_v2` submission: v2dino, wmil ×5 ± TTA, the
+  distillation / label-noise / Qwen-mix variants, the kNN and probe blends, binturong.
+- **Why it isn't harmless:** AUC is computed over studies from different chunks, and a chunk-local monotone transform
+  equals the global one only when the chunk is the whole set.
+
+**Simulation** (`scripts/audit_chunk_ranking.py` → `outputs/chunk_ranking_audit.json`, CPU):
+- **Setup:** OOF of `wmil-mlp-cv5` and `binturong-cv5`, one prediction per study (a single "member": the distortion is
+  shared by every member of a chunk). Published labels. Notebook chunking (sorted UID, blocks of 384) plus 20 random
+  orders. All 4,407 studies, and 20 random 1,322-study subsets (the hidden test: chunks 384/384/384/170).
+
+| run | input | scenario | global | per-chunk | Δ mean | Δ min (worst) |
+|---|---|---|---|---|---|---|
+| wmil-mlp-cv5 | fold-rank OOF | 4,407, sorted UID | 0.8617 | 0.8610 | −0.0008 | – |
+| wmil-mlp-cv5 | fold-rank OOF | 4,407, 20 random orders | 0.8617 | 0.8607 | −0.0010 | −0.0015 |
+| wmil-mlp-cv5 | fold-rank OOF | 1,322 subsets, sorted UID | 0.8623 | 0.8613 | −0.0010 | −0.0020 |
+| binturong-cv5 | fold-rank OOF | 4,407, sorted UID | 0.8658 | 0.8650 | −0.0009 | – |
+| binturong-cv5 | fold-rank OOF | 4,407, 20 random orders | 0.8658 | 0.8649 | −0.0010 | −0.0015 |
+| binturong-cv5 | fold-rank OOF | 1,322 subsets, sorted UID | 0.8664 | 0.8654 | −0.0010 | −0.0020 |
+
+- **Raw pooled probabilities** give the same picture: −0.0007…−0.0010 mean, −0.0020 worst.
+- **Per label:** the worst label loses −0.002…−0.003 on average, down to −0.006 (Fracture and other rare labels).
+  Across 160 paired draws the delta was positive once (+0.00006).
+- **Reading:**
+  - It is a small, near-systematic loss of ~0.001 AUC, ~2× that in bad chunk draws.
+  - The earlier LB numbers and proxy→LB offsets include it, but they differ from each other by more than this.
+  - `rank_scope="all"` removes it at no cost (raw per-member probabilities < 1 MB).
+- **Decision pending (coordinator):** whether "all" becomes the default for single-system notebooks. No shipped
+  notebook was changed; the 3D blends already use "all".
+
+---
+
+## 2026-09-14 — 3D-lift submission kit (markhor, kagu, binturong blend): fold-0 parity PASS on GPU; not uploaded, not submitted
+
+**What / why.** The user wants the 3D-lift branch submitted: `markhor` and `kagu` standalone, plus the better arm blended
+with binturong. No inference path existed. Added `src/lift3d/infer3d.py`, which goes from test DICOMs to 12
+probabilities by importing the training modules: the manifest row rule, `slice_cache.process_series`,
+`data3d.build_index` + `StudyTokens(train=False)` and `net3d.lift_batch` + `TamarawNet`. Also added
+`scripts/{package,verify}_lift3d_package.py`, `scripts/make_lift3d_submission_kit.py`, and an additive
+`cache_builder` hook in `kaggle_v2.predict_systems`, so the blend decodes every slice once. Weights datasets hold fold
+0 only for now: 0.36 GB each, most of it the shipped DINOv2-B @336 safetensors, plus `pca.npz`.
+
+**Parity gate (fold 0, 16 held-out studies, GPU fp16, torch peak 1.42 GB):**
+- **Structural checks, all exact:** manifest rows (71 series), frames, pixels (0 of 271,853,568 differ), the 2D cache
+  cut from the shared decode (0 bytes, mask and n_distinct equal), and `triplet_index`.
+- **Tokens:** bit-identical on all 2,408 slices.
+- **Probabilities vs `preds_val.csv`:** markhor mean |Δp| 8.6e-6, max 5.8e-5; kagu mean 1.3e-6, max 7.2e-6. Gates were
+  1e-5 / 1e-4, fixed before running.
+- **CPU smoke** from the code-dataset copy on the 3 local test studies: standalone gives 0 nulls; the shared decode
+  equals `build_cache` byte for byte; binturong ×5 ranks are identical with either builder; the blend writes 0 nulls.
+
+**Negative / diagnostic findings, kept:**
+- **fp16 kernels depend on batch size.** Rebuilding the dump's own batches of 48 with TF32 gives bit-identical tokens.
+  TF32 off gives relative L2 2.8e-4; batch 16 gives 2.5e-3–6e-3. So `infer3d` encodes at 48 and pads the last batch.
+- **Kagu at batch 16** failed the probability gate: mean 1.5e-4, max 9.2e-4, Pearson 0.9999996. The lift+net path
+  alone was 1.3e-6. This is the size of deviation to expect from a T4's own fp16 kernels.
+- **CPU fp32** (2 studies) gave mean 5.6e-4, from token precision.
+- **TF32 moves the fp32 encoder fingerprint** by 3.7e-4 relative, so the check forces it off.
+
+**Runtime projection** (T4, 1,322 studies, NOT measured on Kaggle):
+- **3D ×5:** ≈ 1.0–1.25 h. Decode 1.20× the 2D decode (≈ 35 min), DINOv2 fp16 on 150 images/study (20–33 min), lift
+  + nets ≈ 5 min.
+- **Blend binturong ×5 no-TTA + 3D ×5:** ≈ 3.6–3.8 h with the shared decode.
+- **Blend + TTA:** ≈ 8.0–8.3 h. Over the 8 h TIME_BUDGET, so not shipped.
+
+**3D grid TTA** (coordinator-approved; `scripts/lift3d_tta_eval.py`, `outputs/lift3d/tta_eval.json`):
+- **Views:** identity and ±2.25 mm (half a voxel) along the canonical diagonal, over the same cached tokens, on full val
+  folds. Pre-registered rule: `diag3` must beat no-TTA on all three runs.
+- **Result:** it did. markhor f0 0.8417 → 0.8421 (+0.0004); kagu f0 0.8429 → 0.8437 (+0.0008); markhor-f2-s2 f2
+  0.8522 → 0.8533 (+0.0011). Hard cohort +0.0010…+0.0012.
+- **diag2** (identity + one shift) gained less on every run: +0.0002 / +0.0006 / +0.0006.
+- **Reading:** small and paired on the same models, each inside one-fold seed noise, but the sign held everywhere.
+- **Shipped as** `notebook_{markhor,kagu}-tta` and `notebook_binturong-kagu-tta` (binturong without TTA). About +10 min
+  on a T4, projected.
+- **markhor 5-fold list** (coordinator): folds 1–3 on seed 2027 (`-s2`), folds 0 and 4 on seed 2026. Confirmed at
+  merge.
+
+**markhor ×5, packaged and verified (after merge).**
+- **Package:** folds f0 `markhor`, f1–f3 `-s2`, f4 `markhor-f4`; 0.42 GB.
+- **GPU parity passes on all five folds** against each fold's own `preds_val.csv`: mean |Δp| 5.7e-6–8.6e-6, max
+  2.5e-5–6.1e-5. Tokens are bit-identical and every structural check is exact.
+- **Notebooks:** `markhor`, `markhor-tta`, `binturong-markhor`, `binturong-markhor-tta`. W3D = 0.2 is the OOF sweep's
+  pick: CV +0.0059 over binturong, 5/5 folds, hard −0.0008.
+- **Blend-ranking fix:** `kaggle_v2.predict_systems(rank_scope="all")`, so every member is ranked over all test studies
+  as in the OOF definition. Before, members were ranked within 384-study chunks. The default is unchanged.
+- **Smokes:** all four notebooks executed on 3 test studies give 3 rows and 0 nulls.
+- **Projected T4:** 1.0–1.2 / 1.2–1.4 / 3.6–3.8 / 3.8–4.0 h.
+
+**`notebook_wmil-tta-markhor`** (user request):
+- **What:** wmil ×5 + TTA, as in 56129528 (LB 0.942), blended 0.8 / 0.2 with markhor ×5 no-TTA. Global member ranking.
+  OOF sweep CV 0.8737 (+0.0058 over wmil+TTA, 5/5 folds, hard +0.0005).
+- **Checks:** shared-decode 2D inputs byte-identical to `build_cache`; 5/5 wmil fingerprints ok; 2 TTA views active;
+  CPU smoke 3 rows, 0 nulls.
+- **Projected T4:** ~4.6–4.8 h.
+
+Details and the 5-fold commands are in `NEXT_STEPS_3d_lift.md` § Submission kit.
+
+---
+
+## 2026-09-14 — binturong-cv5: fine-tuned TIPSv2 × DINOv2 fusion, 5 folds — CV +0.0042 over production, 5/5 folds
+
+**What / why.** Promotion of `binturong` along the user ladder:
+- fold 0 +0.0031;
+- fold 2 +0.0062, clearing the +0.004 bar;
+- then folds 1, 3, 4, with the user also promoting it "to the end".
+
+It tests whether TIPSv2-B patch tokens add information to fine-tuned DINOv2-B window-MIL when both encoders train and a per-branch loss forces each to be useful on its own.
+
+**Config.**
+- Script and flags: `scripts/train_v2_folds.py --window-mil 1 --window-head mlp --window-topk 32 --k-train 4 --k-eval 6 --batch 4 --epochs 60 --patience 10 --seed 2026 --meta 1 --lr-schedule onecycle --unfreeze-last 6 --lr-encoder 8e-6 --lr-new 1e-3 --backbone vit_base_patch14_dinov2.lvd142m --backbone2 tips:google/tipsv2-b14 --fusion gate --fusion-aux 0.5 --fusion-drop 0.2`.
+- Labels: `report_labels_v2` + gold. Split: frozen report-hash 5-fold.
+- Run dirs: `models/binturong` (f0), `models/binturong-f2`, `models/binturong-f134`.
+- Merge: `scripts/wmil_merge_folds.py` → `models/binturong-cv5`, registered under campaign `tips-fusion`, manifest rebuilt.
+- Chain: `outputs/tips_fusion/chain_binturong_cv5.sh`.
+
+**Result (published labels).**
+
+| fold | binturong | `wmil-mlp-cv5` | Δ | best ep | in-epoch train at best |
+|---|---|---|---|---|---|
+| 0 | 0.8680 | 0.8649 | +0.0031 | 25 | 0.9564 |
+| 1 | 0.8524 | 0.8485 | +0.0039 | 22 | 0.9467 |
+| 2 | 0.8809 | 0.8747 | +0.0062 | 25 | 0.9508 |
+| 3 | 0.8615 | 0.8587 | +0.0028 | 22 | 0.9394 |
+| 4 | 0.8681 | 0.8630 | +0.0051 | 18 | 0.9235 |
+| **CV** | **0.8662 ± 0.0093** | 0.8620 ± 0.0085 | **+0.0042** | | |
+| OOF (rank-pooled) | 0.8658 | 0.8617 | +0.0041 | | |
+| hard (441) / typical | 0.7102 / 0.8741 | 0.7027 / 0.8720 | +0.0075 / +0.0021 | | |
+
+- **Statistics:** paired per-fold Δ has mean +0.0042 and sd 0.0014.
+  - Nadeau–Bengio corrected resampled t = 4.42 (df 4, p 0.012).
+  - Wilcoxon signed-rank p = 0.0625, the smallest possible with 5 folds all positive.
+  - One seed. The one-fold seed noise measured on wmil is 0.0044, so no single fold would settle it; the consistency over 5 folds does.
+- **Per label (CV):**
+  - Up: Lateral Meniscus +0.013, Fracture +0.012, Effusion +0.012, ACL +0.009, Lateral OA +0.005, Baker's +0.004, Medial Meniscus +0.004, Contusion +0.001.
+  - Down: PF OA −0.007, Synovitis −0.006, MCL −0.004, Medial OA −0.003.
+- **Per study** (OOF, within-fold rank of each label's prediction, correct-side rank averaged over labels): mean Δ +0.0016, median +0.0013, 51.2 % of 4407 studies helped. The gain is spread thinly, not driven by a few studies.
+  - Most helped: …6099792199 +0.341, …4537629865 +0.234, …7177887969 +0.232.
+  - Worst hurt: …3916272476 −0.396, …9280193085 −0.299, …9886917274 −0.268. None of the six is in the hard cohort.
+  - The hard cohort's AUC gain (+0.0075) does not show up as a per-study mean (+0.0002). The gain is in how the hard studies are ranked against each other, not a uniform shift.
+- **Train metric:** no clean in-sample pass was written for these v2 folds (no `preds_train.csv`). The in-epoch augmented train AUC at the best epoch is 0.92–0.96, against 0.85–0.88 held out. That is the usual fine-tuned window-MIL gap, and the val curves peaked at epochs 18–25 before early stopping.
+
+**Reading.**
+- The fusion is a real, small, consistent gain over the production model on every fold and cohort.
+- The per-branch loss is the component that carries it: `dugong`, the same fusion without it, was −0.0008 on fold 0.
+- **Costs and caveats:**
+  - About 2× inference: projected T4 ×5 no-TTA ≈ 3.1 h, ×5 + TTA ≈ 7.5 h. That makes it an accuracy-slot system; on the efficiency track it loses.
+  - The LB offset for this fusion is unmeasured. The window-MIL no-TTA offset (+0.076) would put it near 0.942, but a new backbone family can shift the offset (governing fact 1).
+  - One seed.
+
+**Next.**
+- 5-fold submission kit: done 04:00. All 5 folds PASS the packaged-path verification (16 held-out studies per fold; mean |Δp| ≤ 7.2e-7, Pearson 1.0000000, AUCs equal the holdouts), and both notebooks are rebuilt (`outputs/kaggle_submission/verify_binturong.json`).
+- **Submitted on user request (2026-09-14 06:17–06:19 local)** by `outputs/tips_fusion/binturong_submit.log`. The chain uploaded the weights dataset `dragoshh1984/rsna-knee-binturong-weights` (5 folds + TIPSv2 snapshot), versioned the code dataset, pushed both notebooks, gated on the kernel logs (5 fingerprints, 5 members blended, TTA flag, no traceback, `submission.csv` present), and confirmed each submission by its presence in the submissions list:
+  - **56220130**: binturong ×5, no TTA (compare 56129452, wmil ×5 no TTA, 0.938);
+  - **56220154**: binturong ×5 + TTA (compare 56129528, wmil ×5 + TTA, 0.942).
+  - **LB (2026-09-14): 56220130 = 0.939, 56220154 = 0.935.**
+    - binturong no-TTA is +0.001 over wmil ×5 no-TTA (0.938), much less than the local +0.0041 OOF. Offset +0.073 (OOF 0.8658).
+    - TTA HURT binturong (−0.004), unlike wmil (+0.004): wmil's TTA policy does not carry over to the fusion model.
+    - The best LB is still wmil ×5 + TTA, 0.942.
+  - **3D and blend submissions, same day:**
+    - markhor ×5 no-TTA 56223710 = **0.899** (OOF 0.8346 → offset +0.064).
+    - markhor ×5 + diag3 TTA 56223850 = 0.899 (no TTA gain).
+    - binturong+markhor blend w0.2 no-TTA 56223754 = **0.938**: the local +0.0059 did not transfer; −0.001 vs binturong alone. This is the 4th cross-family blend that gained locally and gave ≤0 on the LB.
+    - The blend-with-3D-TTA submission was cancelled before its retry.
+- Candidates, not started:
+  - (a) TIPSv2 as a training-only teacher, for single-encoder runtime;
+  - (b) tune per-branch loss weight / branch dropout (untuned 0.5 / 0.2);
+  - (c) a second seed if the LB result is ambiguous.
+
+---
+
+## 2026-09-13 — binturong submission kit (packaged + verified on CPU; not uploaded, not submitted)
+
+User promoted binturong to a submission regardless of the 5-fold outcome, one seed. Package
+`outputs/kaggle_submission/weights_binturong/` = folds {0, 2} (693 MB each, fp32) + vendored TIPSv2-B/14 snapshot
+(vision-only safetensors 345 MB) = **1.73 GB**; `infer_v2.build_member` gained fusion members and `tips:` snapshot
+resolution (existing wmil member fingerprint unchanged, |Δ| 2e-5). Scripts: `package_fusion_weights.py`,
+`verify_fusion_package.py`, `make_binturong_submission_kit.py`. **Verification (CPU, 16 held-out studies/fold vs
+`preds_val.csv`)**: fold 0 mean |Δp| 6.2e-7 / max 3.5e-6 / Pearson 1.0000000; fold 2 7.1e-7 / 4.1e-6 / 1.0000000;
+both preds files pair with their holdouts (0.8680, 0.8809). Notebook call chain from the code-dataset copy on the 3
+local test studies: fingerprints ok, 0 nulls. **Runtime projection (T4, not measured)**: local model-cost ratio
+binturong/wmil 1.98 (no TTA) / 1.93 (TTA) on a shared RTX 5090 → ×2 ≈ 1.5 h, ×5 ≈ 3.1 h no TTA; ×5 + TTA ≈ 7.5 h
+(thin margin under TIME_BUDGET 8 h). Re-package with all five folds once `binturong-f134` finishes — commands in
+`NEXT_STEPS_tips_fusion.md` § Submission kit.
+
+---
+
+## 2026-09-12 — TIPSv2 × DINOv2 fusion, phase 1 (frozen-feature probes): every arm that entered the ladder gains 5/5 folds; best +0.0131 OOF
+
+**What & why.** User idea: TIPSv2-B (Google DeepMind, CVPR'26, arXiv:2604.12012 — text-aligned dense
+features, iBOT++ on all patch tokens) as a second backbone next to DINOv2, with a learnable gate between
+the two embeddings so the supervision decides which to use. Same patch size 14 → identical 24×24 grid at
+336 px, so per-window fusion is well defined. Plan agreed with the user: probes with the prior
+frozen-bank method first (phase 1), then window-MIL over frozen encoders (phase 2), fine-tuning later.
+Screening ladder (user rule): fold 0 → gain ≥ +0.005 over the arm's control → fold 2 → gain there too →
+5 folds. Arms are named after rare animals (new global rule).
+
+**Code (uncommitted; HEAD e1e2be5 + working tree).**
+- `src/dualstage/tips_encoder.py` — TIPSv2 vision tower imported from the HF snapshot's own
+  `image_encoder.py`, weights loaded strictly from `model.safetensors` (no `trust_remote_code`, no
+  sentencepiece), SDPA attention (max|Δ| vs reference 1.6e-5), timm-ViT tapped-path contract.
+- `scripts/build_featbank_pretrained.py` — `tips:` encoder kind, `--out-mpatch` (mean patch token
+  bank), `--emb-prefix` (Gate #0 embeddings).
+- `src/dualstage/stage2.py` `Fusion2` (FSUM / FGATE / FGATE_REG / FFILM); `scripts/train_stage2.py`
+  `--bank2`, per-branch loss, eval-time stream ablation, gate means, held-out predictions saved,
+  cohorts on fold subsets.
+- `src/dualstage/v2model.py` + `scripts/train_v2_folds.py` — `--backbone tips:…`, `--backbone2`,
+  `--fusion {cat,sum,gate,film}`, `--fusion-aux`, `--fusion-drop` (window-MIL, frozen encoders only).
+  Existing path verified unchanged: `wmil-mlp-cv5` fold-0 predictions reproduced to 4.7e-6.
+- `scripts/register_stage2.py`. Chains and logs: `outputs/tips_fusion/`.
+
+**Data / labels / split.** `cache/dualstage_24sl_336px`; `read_labels()` = `report_labels_v2`
+(published) + 58 gold; frozen report-hash folds. Banks (pretrained-frozen, k=16 triplets, 336 px):
+`cache/featbank_{dinov2b,tipsv2b}_pre` (CLS) and `…_pre_mpatch` (mean patch token);
+Gate #0 embeddings `cache/embeddings/{dinov2b,tipsv2b}_pre_*`. Phase 0 on real MRI: no high-norm artifact
+tokens (max/median patch norm 1.56 DINOv2-B, 1.60 TIPSv2-B); token norms differ ≈45 vs ≈14, hence
+per-stream LayerNorm before any fusion; throughput equal (~1190 img/s bf16).
+
+**Recipe.** `train_stage2.py` defaults (40 epochs, AdamW lr 1e-3 cosine, batch 64, d 256, dropout 0.2,
+feat-drop 0.1, k_train 6 / k_eval 6), seeds 2026–2030. FGATE_REG = per-branch loss weight 0.5 + branch
+dropout 0.2, untuned. Gate zero-initialised (g = 0.5 at step 0), FiLM identity at init. CV = mean over
+folds of the 5-seed mean; OOF = seed mean of rank-pooled OOF; hard/typical from seed 0.
+
+**Results — 5 folds** (Δ vs the arm's control; "abl −D / −T" = held-out AUC with the DINOv2 / TIPSv2
+stream removed at eval, 5-fold mean):
+
+| arm | streams | fusion | CV | OOF | ΔOOF | Δhard | Δtypical | folds + | paired sd | train | gate on D | abl −D | abl −T |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| saola-cls-cv5 | D CLS | control | 0.8014 | 0.8012 | – | – | – | – | – | 0.8420 | – | – | – |
+| aye-aye-cls-cv5 | D+T CLS | gate + aux + drop | 0.8077 | 0.8074 | +0.0063 | +0.0037 | +0.0056 | 5/5 | 0.0013 | 0.8554 | 0.72 | 0.7913 | 0.8008 |
+| fossa-cls-cv5 | D+T CLS | gate | 0.8081 | 0.8078 | +0.0066 | +0.0039 | +0.0057 | 5/5 | 0.0014 | 0.8605 | 0.67 | 0.7032 | 0.7806 |
+| saola-mpatch-cv5 | D mpatch | control | 0.7954 | 0.7952 | – | – | – | – | – | 0.8257 | – | – | – |
+| numbat-mpatch-cv5 | D+T mpatch | concat | 0.8032 | 0.8029 | +0.0077 | +0.0057 | +0.0076 | 5/5 | 0.0018 | 0.8371 | – | – | – |
+| tuatara-mpatch-cv5 | D+T mpatch | fixed 0.5 | 0.8027 | 0.8025 | +0.0073 | +0.0050 | +0.0076 | 5/5 | 0.0012 | 0.8332 | – | 0.7800 | 0.7775 |
+| aye-aye-mpatch-cv5 | D+T mpatch | gate + aux + drop | 0.8085 | 0.8083 | **+0.0131** | +0.0098 | +0.0135 | 5/5 | 0.0025 | 0.8472 | 0.53 | 0.7984 | 0.7944 |
+| fossa-mpatch-cv5 | D+T mpatch | gate | 0.8082 | 0.8080 | +0.0128 | **+0.0116** | +0.0130 | 5/5 | 0.0024 | 0.8547 | 0.53 | 0.7533 | 0.7613 |
+| axolotl-mpatch-cv5 | D+T mpatch | FiLM | 0.8070 | 0.8067 | +0.0116 | +0.0149 | +0.0101 | 5/5 | 0.0027 | 0.8671 | – | 0.5988 | 0.7467 |
+
+Seed sd per run 0.0003–0.0010; fold sd ~0.011, so the paired per-fold deltas are the evidence.
+
+**Fold 0 only — did not clear +0.005 (negatives kept):** vaquita-cls (TIPSv2 CLS alone) 0.7850, −0.0084
+(train 0.816 vs 0.845: fits worse, not overfitting) · numbat-cls +0.0025 · tuatara-cls +0.0011 ·
+axolotl-cls +0.0033 · vaquita-mpatch (TIPSv2 mean-patch alone) 0.7919, **+0.0041** — TIPSv2 loses to
+DINOv2 on the global token and beats it on patch tokens.
+
+**Gate #0** (`gate0_residual.py`, ridge on `wmil-mlp-cv5` OOF residual, 5-fold, row-shuffled control):
+residual-R² gap DINOv2-B CLS 0.0411 / mpatch 0.0398; TIPSv2-B CLS 0.0399 / mpatch 0.0393. All "PASS",
+but TIPSv2 − DINOv2 = −0.0012 / −0.0005: frozen TIPSv2 predicts the production model's errors no better
+than any frozen encoder does. Linear-probe AUC TIPSv2 CLS 0.7868 vs DINOv2 0.7741.
+
+**Reading.**
+- Fusing frozen TIPSv2 with frozen DINOv2 beats frozen DINOv2 on every fold, for every fusion that was
+  promoted. On patch-token features a learned gate gives ~1.7× the gain of concatenation or a fixed
+  average (+0.013 vs +0.0075); on CLS features gating adds little over concatenation (+0.0065 vs +0.0025
+  fold 0).
+- The per-branch loss does not change the score (aye-aye ≈ fossa on both views) but changes the solution:
+  with it each stream stands alone (removing one costs ~0.01); without it the streams co-adapt (removing
+  one costs 0.05–0.10). FiLM gains by fitting harder and depends on DINOv2 almost entirely.
+- **Not shown:** that this helps the production model. This is the frozen-probe level (R0 pooling,
+  0.80 vs `wmil-mlp-cv5` 0.8649 on fold 0). **Confounder not removed:** "two encoders = more features" —
+  there is no DINOv2 + non-text-encoder fusion control, and Gate #0 says TIPSv2-specific information is
+  not what the production model is missing. LB offset of this family unmeasured.
+
+**Phase 2 (running).** pangolin — frozen DINOv2-B, window-MIL head only — fold 0 **0.8343 @ep37**
+(early stop at 47), hard 0.6919, typical 0.8460; −0.0306 vs fine-tuned `wmil-mlp-cv5`. solenodon (frozen
+TIPSv2-B, same head) fold 0 **0.8299 @ep43** (early stop at 53), hard 0.6792, typical 0.8409: **−0.0044 vs
+pangolin** (hard −0.0127, typical −0.0051); the gap was −0.059 at epoch 6. gharial (cat, frozen) and takin
+(fixed 0.5, frozen) were **stopped at 21:50 by user decision**, incomplete and not scored: gharial best
+0.8090 @ep13/13, takin 0.7997 @ep9/10 (pangolin at the same epochs 0.8083 / 0.7972). shoebill / hirola /
+olm (frozen) cancelled. Reason: frozen arms cap near 0.83 against a fine-tuned production 0.8649 and cost
+~7 h each at ~530 s/epoch; frozen screens have not predicted fine-tuned outcomes here (C-RADIO, DINOv3).
+
+**Capacity control (frozen probe, fold 0, same FGATE_REG mean-patch head).** bilby-mpatch = DINOv2-B +
+DINOv2-S: 0.7940, **+0.0061** over saola-mpatch, vs aye-aye-mpatch (DINOv2-B + TIPSv2-B) +0.0118 — about half
+of the fusion gain comes from adding any second feature stream, the other half is TIPSv2-specific. Not size
+matched (DINOv2-S 22 M vs TIPSv2-B 86 M); the size-matched kouprey-mpatch (DINOv2-B + DINOv2-L) was stopped
+with the frozen runs (its L bank OOM'd once at batch 2 beside two phase-2 jobs, then was killed at batch 1).
+
+**Phase 3 (launched 21:52, `outputs/tips_fusion/chain_unfrozen.sh`).** All fine-tuned with the exact
+`wmil-mlp-cv5` recipe (last 6/12 blocks of every encoder @ 8e-6, heads 1e-3, onecycle, 60 ep, patience 10),
+both encoders from pretrained weights, fold 0, control `wmil-mlp-cv5` fold 0 = 0.8649: binturong (gate +
+per-branch loss + branch dropout), tarsier (TIPSv2-B alone), dugong (gate), okapi (FiLM), quokka (concat),
+saiga (fixed 0.5). `unfreeze_last` now applies to both encoders (CPU smoke: 85.08 M trainable, gradient reaches
+the last block of both, frozen blocks none, gate 0.5 at init).
+
+**binturong — fine-tuned fusion, fold 0 (finished 2026-09-13 01:24).** Best **0.8680 @ep25**, early stop at
+35; train 0.9564 at the best epoch (0.98 by ep 34). Control `wmil-mlp-cv5` fold 0 = 0.8649 @ep33 (train 0.9708).
+**Δ +0.0031 overall, hard +0.0123 (79 studies; 0.7516 vs 0.7394), typical +0.0021.** Per label: ACL +0.0211,
+Lateral Meniscus +0.0168, Contusion +0.0113, Effusion +0.0081, MCL +0.0045, Synovitis +0.0041, Medial OA
++0.0036, Lateral OA +0.0028, Fracture +0.0022; PF OA −0.0165, Baker's −0.0138, Medial Meniscus −0.0070.
+Per study (rank-normalised mean absolute error change > 0.02): 324 helped, 290 hurt, mean +0.0009 — a broad,
+small shift, not a few studies. Matched-epoch lead from ep 7 on in 23 of 29 epochs (+0.003…+0.012), but the
+peak came 8 epochs earlier than the control's and held-out then sat at 0.856–0.865 while train kept rising.
+Gate: 0.5 → 0.57 (ep 2) → ~0.5 (ep 6–10) → **0.35–0.38 on DINOv2 from ep 24**, i.e. it leans on TIPSv2.
+Loss with the two per-branch terms 0.69–0.98 (vs ~0.33 BCE alone). 365 s/epoch, 12,771 s wall; ~25–32 GB,
+four caching-allocator OOM retries early on, all recovered (later arms run with expandable segments).
+**Not promoted:** 0.0009 below the user's +0.004 bar (0.8689), and the margin is inside one-fold seed noise
+(0.0044), so fold 0 alone cannot separate it from noise in either direction. Reading: the first fine-tuned
+evidence that a TIPSv2 branch adds to the production recipe, concentrated in the hard tail; needs a second
+fold (or seed) before any claim. Registered `models/binturong`. Queue continued with tarsier (TIPSv2-B alone,
+fine-tuned) at 01:24.
+
+**tarsier — TIPSv2-B alone, fine-tuned, fold 0 (finished 2026-09-13 03:48).** Best **0.8430 @ep36**, early stop
+at 46; train 0.9576 at the best epoch (0.971 by ep 44); 188 s/epoch, 8,626 s, ~12 GB, no allocator retries.
+**Δ −0.0220 vs `wmil-mlp-cv5` fold 0; hard −0.0308 (0.7086 vs 0.7394), typical −0.0207.** Per label: Fracture
+−0.0552, MCL −0.0376, Lateral Meniscus −0.0331, Medial Meniscus −0.0326, Lateral OA −0.0311, PF OA −0.0297,
+Synovitis −0.0191, Medial OA −0.0117, Baker's −0.0117, ACL −0.0114; Effusion +0.0065, Contusion +0.0032.
+Matched-epoch gap closed from −0.052 (ep 5) to ~−0.02 by ep 14 and stayed there; held-out flat at 0.837–0.843
+from ep 25 while train rose. Same ordering as frozen (solenodon −0.0044 vs pangolin) but a larger gap once
+fine-tuned, and the same as the phase-1 CLS probe (TIPSv2 −0.0084).
+Reading: **TIPSv2-B is a weaker standalone backbone than DINOv2-B here**; its value in binturong is as a second,
+decorrelated view. Evidence for the decorrelation: mean per-label Spearman of fold-0 predictions tarsier vs
+`wmil-mlp-cv5` 0.776 (binturong vs control 0.836), and an **equal rank-average of tarsier and `wmil-mlp-cv5` on
+fold 0 = 0.8705 (+0.0056 vs the control, above binturong's 0.8680)**. That is a post-hoc, untuned, single-fold
+diagnostic of a two-model cross-family blend: it costs 2× inference like binturong, and model-diversity blends
+have transferred at ≤0 on the LB five times — so it ranks the blend-vs-fusion question, it does not answer it.
+Registered `models/tarsier`. Queue continued with dugong (gate, no per-branch loss) at 03:48.
+
+**dugong — fine-tuned fusion WITHOUT per-branch loss / branch dropout, fold 0 (finished 2026-09-13 08:08).** Best
+**0.8641 @ep33**, early stop at 43; train 0.9756 at the best epoch (0.984 by ep 40); 365 s/epoch, 15,600 s, ~23 GB,
+no allocator retries (expandable segments). **Δ −0.0008 vs `wmil-mlp-cv5` fold 0; hard +0.0089 (0.7483), typical
+−0.0019 (0.8728).** Against binturong (identical except the per-branch loss 0.5 + branch dropout 0.2):
+**−0.0039 overall, −0.0034 hard, −0.0040 typical.** Per label vs control: ACL +0.0275, Lateral Meniscus +0.0067,
+Medial OA +0.0051, Contusion +0.0032, PF OA +0.0031, Effusion +0.0028; Fracture −0.0165, Baker's −0.0159, Medial
+Meniscus −0.0122, Lateral OA −0.0062, MCL −0.0059, Synovitis −0.0016. Gate: 0.51 (ep 1) → 0.46 (ep 10) → 0.64
+(ep 20) → **0.58 on DINOv2 at the best epoch** — the opposite lean to binturong (0.35–0.38).
+Reading: the per-branch loss is what makes the fusion use TIPSv2 and is what carries binturong's gain; without
+it the fused model settles on DINOv2 and ends level with DINOv2 alone (single seed, single fold — the
+binturong−dugong gap, 0.0039, is itself inside one-fold seed noise, 0.0044).
+**Blend diagnostic (post-hoc, fold 0, equal rank-average with `wmil-mlp-cv5`):** + tarsier 0.8705, + dugong 0.8762,
++ binturong 0.8766 (control alone 0.8649). Mean per-label Spearman vs control: tarsier 0.776, dugong 0.817,
+binturong 0.836. Caveat that decides how to read this: adding ANY second fine-tuned member was measured at
+≈ +0.0085 in the baseline family, so most of +0.011 is generic two-model ensembling, not evidence for TIPSv2; the
+fair comparison is control + a second-seed control, which does not exist on fold 0. Registered `models/dugong`.
+Queue continued with okapi (FiLM) at 08:08.
+
+**Wind-down (2026-09-13 10:20, user delegated the stop decision).** quokka (concat) and saiga (fixed 0.5), both
+fine-tuned, **cancelled before starting**: the frozen screens ranked both below the gates, and dugong showed that
+once fine-tuned a gate without the per-branch loss adds nothing — the expected information did not justify ~9 h.
+okapi (FiLM) is left to finish (at ep 20: best 0.8588 @ep16, level with the control's 0.8603 by then). One
+decisive run is queued after it: **binturong on fold 2** (`models/binturong-f2`, control 0.8747), because
+binturong's +0.0031 on fold 0 sits inside one-fold seed noise. Resume doc with the branches for either outcome:
+`NEXT_STEPS_tips_fusion.md`.
+
+**okapi — fine-tuned FiLM fusion, fold 0 (finished 2026-09-13 12:27).** TIPSv2 produces a per-window scale and
+shift for DINOv2's features (zero-initialised: starts as DINOv2 alone), both encoders fine-tuned, no per-branch
+loss. Best **0.8648 @ep33**, early stop at 43; train 0.9721 at the best epoch (0.986 by ep 41); 365 s/epoch,
+15,536 s. **Δ −0.0001 vs `wmil-mlp-cv5` fold 0 (level); hard −0.0050 (0.7344), typical +0.0003 (0.8750).
+vs binturong: −0.0032 overall, −0.0172 hard, −0.0018 typical.** Per label vs control: ACL +0.0162, Medial OA
++0.0102, MCL +0.0089, Contusion +0.0038, Lateral Meniscus +0.0017; Fracture −0.0162, Baker's −0.0110, Lateral
+OA −0.0066, Synovitis −0.0028, Effusion −0.0023, Medial Meniscus −0.0019, PF OA −0.0013. Curve: slow creep
+(0.8588 @16 → 0.8611 @23 → 0.8629 @25 → 0.8648 @33) while train rose steadily. Mean per-label Spearman to the
+control 0.830; fold-0 rank-average with the control 0.8758 (binturong 0.8766, dugong 0.8762) — the same
+generic-ensembling caveat as above. Reading: FiLM conditioning ends level with DINOv2 alone and, unlike the gate
+with per-branch loss, does not lift the hard tail. Of the four fine-tuned arms only binturong is above the control.
+Registered `models/okapi`. binturong-f2 started at 12:27.
+
+**binturong-f2 — binturong on fold 2 (finished 2026-09-13 16:07).** Identical flags to binturong, `--folds 2`.
+Best **0.8809 @ep25**, early stop at 35; train 0.9508 at the best epoch (0.973 by ep 31); ~375 s/epoch (≤ 406 s
+while the lift3d slice cache was building), 13,170 s. Gate 0.34 on DINOv2 at the best epoch (drifted 0.59 at ep 1
+→ 0.47 ep 10 → 0.34 ep 25).
+
+| cohort | fold 0: binturong / control | Δ fold 0 | fold 2: binturong / control | Δ fold 2 |
+|---|---|---|---|---|
+| overall | 0.8680 / 0.8649 | +0.0031 | 0.8809 / 0.8747 | **+0.0062** |
+| hard | 0.7516 / 0.7394 (79) | +0.0123 | 0.7018 / 0.6865 (86) | **+0.0153** |
+| typical | 0.8768 / 0.8747 | +0.0021 | 0.8942 / 0.8881 | **+0.0061** |
+
+Per label, fold 2 vs control: Lateral OA +0.0344, Fracture +0.0215, Baker's +0.0160, Lateral Meniscus +0.0100,
+Effusion +0.0086, Medial Meniscus +0.0068, PF OA +0.0053, Synovitis +0.0011; ACL −0.0092, MCL −0.0090, Contusion
+−0.0068, Medial OA −0.0043. The labels that move are not the same as on fold 0 (ACL, Contusion up there; Baker's,
+PF OA, Fracture down there) — the consistent part is the aggregate and the hard cohort, not a specific finding.
+Mean per-label Spearman to the control 0.825 (fold 0: 0.836); equal rank-average with the control 0.8890 (fold 0:
+0.8766).
+Reading: fold 2 clears the user's +0.004 bar (fold 0 missed it by 0.0009); same direction on both folds and on all
+three cohorts, with the largest gain on the hard tail both times. Still one seed per fold. **Promoted to 5 folds** per
+the ladder and the user's "promote it to the end": `binturong-f134` (folds 1,3,4) → merge with `binturong` (f0) +
+`binturong-f2` into `binturong-cv5`. The user also promoted binturong to a submission regardless of the 5-fold outcome
+(kit: `NEXT_STEPS_tips_fusion.md`). Registered `models/binturong-f2`.
+
+**Next.** Phase-2 fusion arms against pangolin; if they gain, the capacity control (DINOv2 + a second
+non-text encoder under the same gate) before any fine-tune; tune the FGATE_REG weights (untuned 0.5 / 0.2).
+
 
 
 
@@ -1603,3 +2046,4456 @@ Every arm was positive on fold 1 and ~zero elsewhere; fold-1 margins ran +0.0032
 +0.0056/+0.0055 and none predicted the mean. flatpool was therefore screened on folds 0 and 2.
 Also: per-epoch diffs on one fold swing ±0.012, wider than the effects being chased — only
 best-vs-best at the peak counts. I misread mid-curve leads twice before adopting that rule.
+
+
+---
+
+## 2026-09-07/08 — DPT as a neck on DINOv2: **negative**, with the mechanism measured
+
+**Question.** The v2 model keeps only DINOv2's final-layer CLS token — all 576 patch tokens and
+every intermediate layer are discarded (`v2model.py:229`). Does a DPT (Ranftl et al., ICCV 2021)
+Reassemble+Fusion neck over those discarded tokens add anything?
+
+**Code.** `src/dualstage/dpt.py` (new), `v2model.py` + `train_v2_folds.py` (flags),
+`scripts/dpt_arms.py` / `dpt_gate.py` / `dpt_screen.py` / `dpt_tap_ablation.py` /
+`dpt_twophase.py`. Label set `report_labels_v2.csv`, folds `cache/folds_k5_reporthash.csv`,
+seeds 2026/2027, all arms gated side-branches starting at gate 0 (bitwise-equivalent to the
+control at init, verified to 1 float32 ULP).
+
+### Screen — fold 0, 2 seeds, paired against a RE-RUN control (control 0.8481)
+
+| arm | mean | delta | hard | delta hard |
+|---|---|---|---|---|
+| a0-spatial-attn (final-layer patch tokens, no decoder) | 0.8488 | +0.0008 | 0.6823 | +0.0091 |
+| a1-multicls (intermediate CLS concat, no decoder) | 0.8494 | +0.0013 | 0.6919 | +0.0186 |
+| a2-posk (relative-depth table on the triplet pool) | — | -0.0023 (s1) | 0.6726 | -0.0006 |
+| **m1-attn (full DPT decoder)** | 0.8488 | **+0.0007** | 0.6862 | +0.0130 |
+
+Nothing near the +0.003 bar. Control reproduced the reference to **-0.0017** at the identical
+peak epoch, so the baseline was intact and the deltas are trustworthy.
+
+### Why: the branch gate is driven to zero, and it is a COLD-START artefact
+
+`f = f + dpt_gate * branch_proj(decoder_out)`, one learnable scalar.
+
+| decoder at init | scalar outcome |
+|---|---|
+| random (m1-attn x2 seeds, 60 ep) | ~0.001 throughout |
+| random, forced to 0.1 on live taps 9-12 | 0.100 -> 0.017 -> 0.005 -> **0.002** in 3 epochs |
+| **pre-trained** (two-phase, 3 runs) | **held at 0.57-0.82** |
+
+So the nulls were NOT redundancy-by-construction — a randomly initialised branch gets muted
+before it can become useful. Train it alone first and the optimiser keeps it.
+
+### Phase A — the DPT decoder ALONE equals the baseline
+
+With `--cls-off 1` (CLS contribution zeroed) the decoder reached **0.8473** on fold 0, versus the
+control's 0.8473 / 0.8488. **Patch tokens through a DPT neck are a complete SUBSTITUTE for the
+CLS readout, not an addition to it.** That is the campaign's central finding and it explains
+every null: both paths read the same information out of the same encoder.
+
+### Phase B — fusing a trained decoder, and the control that killed it
+
+| run | fold-0 best | vs base control |
+|---|---|---|
+| base control | 0.8488 | — |
+| phase B, trained DPT + CLS | 0.8514 | +0.0026 |
+| **phase B, NO DPT (same 2nd phase)** | **0.8528** | **+0.0040** |
+
+The +0.0026 was the *second fine-tuning phase*, not the decoder. Its own control scored higher on
+overall, hard AND typical. DPT's measured contribution: **-0.0014**.
+
+### The second-phase fine-tune itself — 5 folds, genuine OOF: also null
+
+`models/v2dinobase-phase2-cosine/` — reload each fold's `v2-dinobase-frozen6` checkpoint, train
+again with a decay-only cosine schedule at `lr_new 3e-4`.
+
+| | baseline | phase-2 | delta |
+|---|---|---|---|
+| CV | 0.8534 +- 0.0102 | **0.8526 +- 0.0084** | -0.0008 |
+| OOF (4407) | 0.8532 | **0.8523** | **-0.0009** |
+| hard (441) | 0.6760 | **0.6813** | +0.0053 |
+| typical | 0.8684 | 0.8689 | +0.0005 |
+
+Both OOFs recomputed with identical rank-normalisation. NOTE the baseline hard recomputes to
+**0.6760**, not the 0.6695 in CLAUDE.md — that older figure used a different method and quoting
+it would have inflated the tail delta to +0.0118.
+
+**The per-fold deltas are perfectly monotone in starting-checkpoint quality:**
+
+| fold | start | after | delta |
+|---|---|---|---|
+| 1 | 0.8378 | 0.8398 | **+0.0020** |
+| 0 | 0.8505 | 0.8516 | +0.0011 |
+| 4 | 0.8542 | 0.8535 | -0.0007 |
+| 3 | 0.8546 | 0.8518 | -0.0028 |
+| 2 | **0.8697** | 0.8663 | **-0.0034** |
+
+It rescues under-trained checkpoints and damages well-trained ones. Not a technique — a
+diagnostic that some fold models are slightly under-trained.
+
+**A two-seed single-fold screen with BOTH seeds agreeing (+0.0040, +0.0044) gave the wrong sign.**
+Fold 0 simply had the most room. This is the clearest justification yet for the full-OOF rule.
+
+### Tap ablation is a ~1-minute predictor of a ~6-hour result
+
+Post-hoc zeroing of one pyramid level on the branch-alone checkpoint
+(`scripts/dpt_tap_ablation.py`, no retraining):
+
+| arm | tap6 | tap8 | tap10 | tap12 |
+|---|---|---|---|---|
+| m1-attn | -0.0003 | +0.0004 | -0.0042 | **-0.0273** |
+| m1-lse | -0.0018 | -0.0022 | -0.0030 | **-0.0129** |
+| m1-mean | -0.0002 | -0.0000 | -0.0067 | **-0.0084** |
+
+3/3 arms: only the deepest tap matters; multi-layer fusion — DPT's whole premise — was never
+used. From this alone, the prediction "the decoder arms will land near a0 (+0.0008)" was recorded
+BEFORE they ran. m1-attn came in at **+0.0007**. Run this before any future dense-neck idea.
+
+### Three learning-rate failures, all ours — twice nearly recorded as a negative about the idea
+
+1. `lr_new 1e-3` collapsed phase A at exactly the OneCycle peak (881 steps/ep x 60 ep x
+   pct_start 0.15 = **epoch 9.0**): loss 0.4607 -> 0.4843, train 0.7916 -> 0.5922, held-out
+   0.7552 -> **0.5904**, all worsening together. At 3e-4 the same run reached **0.8473**.
+2. **OneCycle is the wrong SHAPE for `--init-from`** — it ramps UP from a converged checkpoint.
+   Phase B degraded at both 1e-3 and 3e-4; epoch 1 stayed the best epoch in both.
+   Added `--lr-schedule {onecycle,cosine,flat}`.
+3. Cosine still starts at full LR (OneCycle divides by 25 at step 0). Both point at the same
+   number: the LR that preserves a converged checkpoint here is **~1e-5**, not 3e-4.
+
+**Rule:** `lr_new 1e-3` is calibrated for small new heads. It is wrong for a load-bearing
+multi-million-parameter decoder and for fine-tuning any converged checkpoint.
+Evidence kept: `models/dpt-twophase/*-COLLAPSED/`, `*-DEGRADED/`.
+
+### Four harness bugs found and fixed
+
+1. Tap ablation measured nothing — retraining in the stage-2 config where train AUC is pinned at
+   1.0000; first two runs returned delta 0.0000 and the other 38 would have too (~2.8 h for forty
+   zeros). Replaced with post-hoc zeroing.
+2. **Hard cohort silently empty** — `cache/hard_cohort_ids.json` is a DICT with an `"ids"` key;
+   `set(json.load(...))` yielded the four KEY names, `.isin()` matched nothing, and the hard
+   column would have been blank for all 14 runs with no error.
+3. Curve files concatenate (APPEND mode), mixing epochs across runs — `_last_run()` now splits on
+   the final `epoch == 1`.
+4. Resume detection keyed on `preds_val.csv`, which is rewritten on every new best, so a run
+   killed at epoch 2 looked complete. Now keys on `scores_folds.json`.
+5. **`--init-from` needed per-fold substitution.** One checkpoint across folds leaks: the fold-k
+   model trained on every other fold. Added `{fold}` templating before the 5-fold run.
+
+### What is NOT concluded
+
+DPT is not "impossible here". What is measured is that a DPT neck over DINOv2 patch tokens
+**re-encodes what the CLS token already carries** on this task and this backbone. Untested
+reformulations: taps on the FROZEN early blocks (0/2/4, where SSL features are untouched by
+fine-tuning); per-label spatial queries (`m1-labelq`, built and gate-cleared, never run);
+the M2/M3 arms (masked reconstruction, axial/through-plane); and `a1-multicls`'s unexplained
+hard-cohort gain (+0.0186, both seeds), for which the shuffled-tap control was never run.
+
+---
+
+## Window-MIL: patch-level prediction with hierarchical top-k / max aggregation — 2026-09-08/09
+
+**Why.** The DPT campaign closed negative with the mechanism measured: a DPT neck over DINOv2
+patch tokens *re-encodes what the CLS token already carries* (decoder alone 0.8473 ≈ baseline with
+CLS off; against its own control −0.0014). The obvious question left open was whether the failure
+was the decoder or the **pooling**. Every DPT arm pooled FEATURES and predicted once —
+`head(pool(x))`. This inverts it: predict at every patch, then pool PREDICTIONS — `pool(head(x))`.
+
+**The reason that is not the same experiment twice, stated before running.** For a linear head and
+a mean (or attention-weighted) pool the two are *algebraically identical*: `mean(W·xᵢ) == W·mean(xᵢ)`.
+That is exactly why `a0-spatial-attn` — attention over patch features, linear head — measured
++0.0008. It was prediction-pooling in disguise. Measured on random tensors: feature-mean vs
+prediction-mean differ by **0.0004**; prediction-mean vs **top-k** differ by **0.2185**. The
+equivalence breaks only for a non-linear aggregator, so the hypothesis under test is the
+aggregator, not the head:
+
+> "this study has a finding if ANY window of ANY series shows one"
+
+Standard Multiple Instance Learning — one bag label, an unknown small positive set — as used for
+whole-slide pathology. Level 1 = **top-32 mean of per-window probabilities** over ~2,300 windows
+per series (all patches × all triplets); level 2 = **max over present series**. The window head
+REPLACES the CLS path (`TripletAttentionPool` is gone), because every gated side-branch in the DPT
+campaign was driven to ~0.001 — a branch that *can* be ignored will be.
+
+Config: `--window-mil 1 --window-head {linear,per_series,mlp} --window-topk 32`, DINOv2-base
+`vit_base_patch14_dinov2.lvd142m`, `unfreeze_last 6`, `lr_encoder 8e-6`, `lr_new 1e-3`,
+`k_train 4 / k_eval 6`, `batch 4`, `epochs 60`, `patience 10`, seed 2026, label set
+`report_labels_v2.csv`, folds `cache/folds_k5_reporthash.csv`. Code: `src/dualstage/window_mil.py`.
+
+**Screen on folds 0 AND 2, not the usual fold-0 screen.** The phase-2 fine-tune scored +0.0042 on a
+fold-0 2-seed screen *with both seeds agreeing* and −0.0009 on the 5-fold OOF; it died on fold 2,
+the fold with the strongest baseline. A fold-0-only screen cannot see that failure mode.
+
+| variant | head params | fold 0 (base 0.8505) | fold 2 (base 0.8697) | mean | sd | wall |
+|---|---|---|---|---|---|---|
+| wmil-linear | 3.1K | 0.8584 @ep17 (+0.0079) | 0.8745 @ep18 (+0.0048) | 0.8664 | 0.0081 | 3.00 h |
+| wmil-per_series | 6.2K | 0.8582 @ep25 (+0.0077) | 0.8707 @ep23 (+0.0010) | 0.8644 | 0.0062 | 3.62 h |
+| **wmil-mlp** | 68.9K | **0.8649** @ep33 (+0.0144) | **0.8747** @ep17 (+0.0050) | **0.8698** | **0.0049** | 3.57 h |
+
+All three clear the +0.003 promotion bar on **both** folds — the first thing in either campaign to
+do so. `mlp` promoted to 5 folds (folds 1/3/4 launched 2026-09-09 04:55).
+
+**RESULT: the aggregator carries it, the head does not.** 3.1K → 6.2K → 68.9K head parameters give
++0.0064 / +0.0044 / +0.0097 — a 22× capacity range moving the result by less than the fold-to-fold
+sd. Two structurally different heads agree to **0.0002 on fold 0** (0.8584 / 0.8582). What all three
+share is the non-linear top-32→max aggregation.
+
+`mlp`'s edge is **tail stability, measured at matched training AUC** rather than a higher peak.
+Fold 2 at train ≈0.947: per_series 0.8692, mlp 0.8729. Fold 0 at train ≈0.951–0.957: linear 0.8679,
+mlp 0.8725. Consistently +0.004–0.005 at equal fit, on both folds. Its headline +0.0144 on fold 0
+overstates it — ep33 was the top of a flat shelf (ep21–32 held 0.854–0.861 while train climbed
+0.947→0.968), so the shelf-level advantage is nearer +0.011.
+
+`per_series` is the cautionary case and the reason the 2-fold screen was worth the extra compute:
+it matched `linear` to 0.0002 on fold 0 and delivered **+0.0010** on fold 2. It also plateaued
+twice mid-run (ep8–10 flat at 0.836, ep17–22 flat at 0.865) and broke out of both — a run that
+looks converged here is not necessarily converged.
+
+### Uncertainty weighting of windows — all three schemes NEGATIVE
+
+Post-hoc on the `wmil-linear` fold-0 checkpoint, inference only, `outputs/wmil_probe.log`. Plain
+top-32 reproduces the checkpoint to 0.8584/0.8584, verifying the eval path.
+
+| scheme | AUC | Δ |
+|---|---|---|
+| plain top-32, canonical view | 0.8584 | — |
+| **ordinary TTA, mean of 8 slice-jittered views** | **0.8624** | **+0.0041** |
+| MC-dropout precision weighting, w = 1/σ², 8 passes | 0.8535 | −0.0048 |
+| jitter precision weighting, w = 1/σ², 8 views | 0.8433 | −0.0150 |
+| ↳ **shuffled-σ control** | 0.8458 | −0.0126 |
+
+**The shuffled control kills the mechanism, not the signal.** Permuting σ randomly across windows
+scores **better** than the real σ (0.8458 vs 0.8433): real per-window uncertainty is *worse than
+random* at deciding which windows to trust. Mechanism — mean jitter σ is **0.0043**, so `1/σ²`
+hands nearly all mass to windows whose variance is ≈0, and a window that does not move under input
+perturbation is typically a saturated background patch. The scheme systematically upweights the
+least informative windows; shuffling breaks that coupling, which is why it *helps*. Per-slot σ is
+sensibly ordered (COR_FLUID_FS least stable 0.0685, SAG_FLUID_NOFS most stable 0.0449), so the
+information exists — `1/σ²` is the wrong way to spend it. Untried: rank-based or
+softmax(−σ/τ) weighting with bounded dynamic range; σ as an *input feature* to the aggregator
+rather than a fixed weight; weighting at the SERIES level (6 values) instead of the window level
+(~2,300), where the estimate is far less noisy.
+
+**Ordinary TTA over the same 8 forward passes is the one positive**, +0.0041 — and TTA is the
+mechanism that has transferred ~1:1 to LB before (+0.0027 local → +0.002 LB), unlike
+model-diversity averaging which delivered ≤0 three times.
+
+### Where the top-32 windows land (`NEXT_STEPS_windowmil.md` §6 artefact check)
+
+Central 12×12 holds **46.8%** of picks vs 25% uniform (1.87×) — the model looks at the joint.
+Per-slot share tracks the earlier slot-drop ablation almost rank-for-rank: AX_FLUID_FS 21.6%
+(costliest to drop, −0.0266) → SAG_T1 9.1% (cheapest, −0.0011).
+
+**One anomaly, worth a follow-up.** The (0,0) corner takes **8.85% of all top-32 picks, 52×
+uniform**; row 0 is 3.04× and col 0 2.95× while row/col 23 are ≈0. The full outer ring is only
+1.07×, which is why a ring-wide test misses it entirely — the two probes printed 17.1% and 26.3%
+for "the ring" and the 9.2% difference *is* the corners. Its high-σ fraction is **0.40 vs 0.56 in
+the central 12×12**, i.e. the corner is MORE stable than the joint region: the signature of a
+saturated padding/normalisation response, not anatomy. ~9% of the window budget is spent on a cell
+that cannot contain a knee. Untested one-flag fix: exclude the border ring from the top-k
+candidate set.
+
+### Harness note
+
+`train_v2_folds.py` has **no per-fold resume** — it trains whatever is in `--folds` and then
+rewrites `oof.csv` and `scores_folds.json` from only those folds. Extending `models/wmil-mlp/`
+(folds 0,2) in place would have silently overwritten the completed 2-fold record; re-running all
+five would have discarded 3.5 h. Folds 1/3/4 therefore went to `models/wmil-mlp-f134/` with
+byte-identical flags, and `scripts/wmil_merge_folds.py` stitches them back into one run dir
+(raw `oof.csv` + `scores_folds.json`) for the existing `scripts/register_folds.py` to score and
+register. The merge script refuses to combine folds whose `variant` blocks differ and rejects any
+study appearing in two holdouts. It deliberately computes no metrics — a first draft that
+duplicated `register_folds.py`'s scoring and cohort logic was deleted rather than left to drift.
+
+### ✅ TTA on the window-MIL 5-fold models — POSITIVE, 5/5 folds
+
+`scripts/wmil_tta_eval.py`, post-hoc on the saved val-optimal checkpoints, no retraining.
+Policy is the project's existing `infer_v2.TTA_VIEWS` — [(k_eval=10, none), (k_eval=6, 5%
+shift)], probabilities averaged — the pair that scored +0.0041 / 5-5 folds over 19 tricks tested
+on the CLS-readout family and transferred to LB near 1:1.
+
+| fold | no TTA | TTA | Δ |
+|---|---|---|---|
+| 0 | 0.8649 | 0.8694 | +0.0044 |
+| 1 | 0.8485 | 0.8547 | +0.0062 |
+| 2 | 0.8747 | 0.8799 | +0.0052 |
+| 3 | 0.8587 | 0.8664 | +0.0077 |
+| 4 | 0.8630 | 0.8693 | +0.0062 |
+| **CV** | **0.8620** | **0.8679** | **+0.0059** |
+
+OOF(rank) 0.8617 → **0.8677**; hard 0.7027 → **0.7121**; typical 0.8720 → **0.8810**.
+Against the control that is **+0.0145 CV / +0.0426 hard**.
+
+**Why this was re-measured rather than assumed.** The +0.0041 figure belongs to a mean-pooled
+CLS readout. Window-MIL aggregates by top-k over window probabilities and then a MAX over
+series — order statistics, not an average — so a policy that helps a mean need not help a max.
+It does, and by MORE (+0.0059 vs +0.0041).
+
+**Eval-path verification is asserted, not eyeballed.** The no-TTA column must reproduce each
+fold's recorded `best_holdout` to within 1e-4 or the script raises: a TTA delta measured on top
+of a drifted eval path is meaningless. All five reproduce exactly. Running the whole evaluation
+twice also produced bit-identical numbers, so the eval path is deterministic even though
+training is not (see the reproducibility note below).
+
+**A confound worth recording, specific to top-k.** View 1 runs `k_eval=10`, giving 10x576=5760
+candidate windows per series against view 2's 6x576=3456, while `window_topk` stays 32. The
+effective quantile therefore differs between the two views — top 0.56% vs top 0.93%. For a
+mean-pooled readout the two views differ only in sampling; for a top-k readout they also differ
+in selectivity. The policy still wins 5/5, but this makes the planned k-sweep a question about
+TTA as well: a k proportional to the candidate count (top-1%) would remove the mismatch and may
+beat a fixed 32.
+
+Cost: ~2.7x inference time (66 s -> 176 s per fold). The efficiency track prices the whole
+notebook wall-clock at +0.001 AUC ~ 72 s.
+
+### ✅ FULL 5-FOLD OOF — `mlp` head (registered: `models/wmil-mlp-cv5/`)
+
+All 4407 studies, 5 folds, seed 2026. Control `v2-dinobase-frozen6` — same backbone, recipe,
+label set, folds; window-MIL replaces the CLS readout. Flag blocks verified identical between
+the fold-0/2 screen dir and the fold-4 dir.
+
+| | control | wmil-mlp | Δ |
+|---|---|---|---|
+| CV | 0.8534 ± 0.0102 | **0.8620 ± 0.0085** | **+0.0086** |
+| OOF (rank-pooled) | 0.8532 | **0.8617** | +0.0085 |
+| **hard (441)** | 0.6695 | **0.7027** | **+0.0332** |
+| typical (3966) | 0.8618 | **0.8720** | +0.0102 |
+
+Per-fold: 0.8649/0.8485/0.8747/0.8587/0.8630 (best epochs 33/25/17/31/24) vs control
+0.8505/0.8378/0.8697/0.8546/0.8542. **5/5 positive**, spread tightens 0.0102 → 0.0085.
+**Hard-cohort gain is 3.9× the average gain.**
+
+Per-label deltas are ordered against the control's own weakness: PF OA +0.0297 (control's worst
+label at 0.8014), Lateral Meniscus +0.0294, Baker's +0.0208, Lateral OA +0.0161 … and the only
+two regressions are the control's two strongest labels, Medial Meniscus −0.0043 (0.8971) and ACL
+−0.0029 (0.8393), both under 0.005. That is what the MIL hypothesis predicts: pooling predictions
+with top-k → max helps most where the finding is focal and a global readout dilutes it, and
+costs a little where the global readout was already near-saturated.
+
+**Reproducibility measured, and it bounds what a single fold can claim.** Fold 4 was trained
+twice — same seed, same flags, same data (an interrupted run and this one). The curves diverged
+by up to 0.018 at matched epoch, mean absolute 0.0044, with excursions that mostly self-corrected
+within 1–2 epochs. Sources: cuDNN autotuning selecting different algorithms under a different
+allocator state (30.7 GB cached vs 27.7 GB), non-deterministic scatter-adds in the backward pass,
+and the fp16 gradient guard skipping different steps. Consequences: (1) single-fold deltas of
++0.004–0.005 (folds 2 and 3) are within run noise and NOT individually resolved — only the 5-fold
+mean is; (2) the interrupted run's 0.8637 @ep16 was a favourable draw, 0.006–0.014 above this
+run at matched epochs, so excluding it was right on the number as well as on the rule;
+(3) val-optimal selection over ~30 noisy epochs inflates absolute levels by roughly the
+per-epoch noise — applied identically to control and variant, so comparisons stay fair.
+
+### 4-fold intermediate result (superseded by the above; kept for audit: `models/wmil-mlp-cv4/`)
+
+Folds 1/3/4 were trained separately from the 0/2 screen because `train_v2_folds.py` has no
+per-fold resume (see the harness note above). Fold 4 was killed mid-training at the user's
+request and is excluded; it is being retrained.
+
+| fold | control `v2-dinobase-frozen6` | wmil-mlp | Δ | best epoch |
+|---|---|---|---|---|
+| 0 | 0.8505 | **0.8649** | +0.0144 | 33 |
+| 1 | 0.8378 | **0.8485** | +0.0107 | 25 |
+| 2 | 0.8697 | **0.8747** | +0.0050 | 17 |
+| 3 | 0.8546 | **0.8587** | +0.0041 | 31 |
+| **CV** | **0.8531 ± 0.0114** | **0.8617 ± 0.0095** | **+0.0086** | |
+
+Cohorts, both restricted to the same 3537 studies (folds 0–3) so the comparison is like-for-like
+— the control's registered `scores.json` figures (hard 0.6695, typical 0.8618, OOF 0.8532) are
+5-fold and must NOT be compared against a 4-fold number:
+
+| | control | wmil-mlp | Δ |
+|---|---|---|---|
+| OOF (rank-pooled) | 0.8531 | **0.8615** | +0.0084 |
+| **hard** (360 of 441) | 0.6753 | **0.7014** | **+0.0261** |
+| typical | 0.8686 | **0.8754** | +0.0068 |
+
+**The tail gain is 3× the average gain**, which is the direction that matters — scores here are
+tail-driven and a change that lifts the mean but not the hard cohort is cosmetic.
+
+The per-fold deltas are ordered **inversely to control strength**: the two folds where the control
+is weakest (0.8378, 0.8505) gain +0.0107/+0.0144, the fold where it is strongest (0.8697) gains
++0.0050. That is the signature of added capability rather than a fold-specific quirk, and it is
+the exact inverse of the phase-2 fine-tune, which gained +0.0042 on a fold-0 2-seed screen and
+delivered −0.0009 on the 5-fold OOF because it reversed on fold 2.
+
+**Curve shape, all four folds**: peak between ep17 and ep33, then decay while train AUC continues
+to 0.97–0.98. No fold was horizon-limited (none peaked at ≥ep58). Two folds climbed out of an
+apparent plateau after 6–9 flat epochs (fold-0 `mlp` at ep33, fold-1 at ep25) — a run that looks
+converged in this configuration is not necessarily converged, which is why patience is 10.
+
+**Fold 4 exclusion, stated explicitly.** Killed at ep16/~30 reading 0.8637 (+0.0095 vs its 0.8542
+control). Its `best.pt` and `preds_val.csv` exist but are a MID-TRAINING checkpoint: every other
+fold peaked at ep17–33 and then fell, fold 3 by 0.008 over its last ten epochs. Including it would
+break the ship-the-val-optimal-checkpoint rule and inflate the CV. Artefacts kept for audit at
+`models/wmil-mlp-f134/fold4_KILLED_ep16/`.
+
+### What is NOT concluded
+
+**4 folds, not 5.** Above the project's ≥3-fold rule, below its FULL-OOF standard, so this is not
+a headline result until fold 4 lands. The 2-fold head screen ranks the three heads and concludes
+nothing on its own. Nothing here has an LB number, and the DINOv2-family proxy→LB offset
+(+0.066/+0.068) applies — 0.8617 is not an LB estimate. Untested: whether the gain survives
+blending with the existing DINOv2-family members (a member's blend value is its decorrelation,
+not its accuracy, so a better single system is not automatically a better blend member).
+
+---
+
+## 3D-aggregation campaign — 2026-09-10 (running; `NEXT_STEPS_3d.md` is the live record)
+
+**Why.** Every winning volumetric-classification recipe puts structure on the depth axis —
+RSNA'23 1st (2.5D→CNN→GRU over slices→max over slice logits), RSNA'24 2nd (encoder→LSTM→attention),
+AnyMC3D (frozen DINOv2/v3-L + task-query attention over slice embeddings; beats 3D CNN/ViT and
+medical 3D FMs on 12 tasks incl. three 10k-volume shoulder-MRI tasks with ~1M trainable params),
+Raptor (train-free DINOv2-L, all slices × 3 axes, mean-pool → random projection → logistic
+regression; beats five trained 3D medical FMs). True 3D SSL wins only at hospital scale (NeuroVFM:
+5.24M volumes). We have 4407. Our window-MIL treats (triplet, patch) as a flat bag — window (t,p)
+and (t+1,p) are unrelated candidates though they are the same in-plane location one slice apart.
+Three gaps vs the winners: no depth ordering, no 3D neighbourhood, and only 18 of 24 cached slices
+read at eval. Sources: arXiv 2512.12887, 2507.08254, github Nischaydnk/RSNA-2023-1st-place-solution,
+brendanartley/RSNA-2024-Competition, PMC12687827 (NeuroVFM).
+
+**Tier 1c — all 24 slices at inference: +0.0019, 5/5 folds, free.** See LEADERBOARD. Fixed
+post-hoc depth priors 0/5 (smooth −0.012…−0.018, pair −0.017…−0.028).
+
+**Tier 1a/1b — trained-in depth structure** (`src/dualstage/window_mil.py`: `zsmooth_logits`,
+`DepthGRU`; flags `--window-zsmooth {smooth,pair}`, `--window-depth gru`). DepthGRU is a per-patch
+bidirectional GRU along the triplet axis, residual, with a ZERO-INITIALISED output projection so
+the model is bit-exact the flat window-MIL at step 0 (verified: Δ=0.00e+00) and the GRU's gradient
+is 0 at step 0 then unblocks at step 1 (verified: 0 → 2.5 → 5.0) — a zero-init path that stayed dead
+would have looked like a null. 362K params. Screen: folds 0 and 2, seed 2026, byte-identical recipe
+to `wmil-mlp`. Queue order GRU → smooth → pair, set by the post-hoc result.
+
+**Tier 2 — Gate #0 on frozen encoders** (`scripts/gate0_residual.py`: ridge on wmil-mlp's OOF
+residual, fold-aware on the frozen split, vs a row-shuffled control; plus linear-probe AUC and
+rank-blend value). Candidates: Raptor-style DINOv2-L over all 24 slices × 6 slots
+(`embed_raptor.py`: CLS, mean-patch, and a K=16 random-projected 576-token map per slot);
+V-JEPA 2 ViT-L with slices as frames (`embed_vjepa.py`: 16 frames @256, 2048×1024 tokens, mean +
+per-tubelet). **V-JEPA 2.1 ViT-B is not public** (hubconf fetches from localhost:8300).
+**NeuroVFM/Vol-JEPA parked**: 22 pinned deps its editable install does not pull, hard import of
+`flash_attn` with no wheel for torch 2.6+cu124+py3.12, two non-PyPI modules; revisit only if both
+other probes FAIL Gate #0.
+
+**Tier 1b result — depth GRU is a null** (`models/wmil3d-depth-gru`): f0 0.8620 vs 0.8649,
+f2 0.8765 vs 0.8747, mean −0.0006, both inside the 0.0044 same-seed noise. Train AUC ~0.01 above
+the control at matched epochs throughout: capacity without held-out signal. Together with the
+post-hoc z-filters (0/5), the depth axis of the current 2.5D representation is measured as
+exhausted; the only depth lever that paid was reading all 24 slices (+0.0019, 5/5). Reformulations
+that change the representation (denser triplets so z-neighbours overlap; 3D windows at the
+patch-embed) remain untested. See LEADERBOARD for the full write-up.
+
+**LB result (2026-09-10 08:17):** window-MIL ×5 no-TTA **0.938** (OOF 0.8617, offset +0.076);
++TTA **0.942** (OOF 0.8677, offset +0.074). Previous best 0.923. TTA transferred ~70% (+0.0059
+local → +0.004 LB). New family offset recorded in CLAUDE.md governing fact #1. All 3D-aggregation
+arms are measured against this system.
+
+**Tier 1b-warm — GRU on top of the trained checkpoint (user's variant): FLAT.** Frozen encoder +
+heads, only the zero-init GRU trains from the shipped `best.pt` (bit-exact start, verified).
+f0 0.8655 (+0.0006, best epoch = epoch 1), f2 0.8771 (+0.0024, slow monotone creep over 15 ep),
+mean +0.0015 — inside the 0.0044 run noise. New harness flag `--train-only <prefixes>`; NB in this
+codebase `--unfreeze-last 0` means FULL fine-tune (`unfreeze_last(0)` returns early), which the
+new flag's help text now says. Depth axis: three approaches, three nulls/negatives; only "read all
+24 slices" pays.
+
+**Verifier lesson (2026-09-10 14:54).** The first packaged-path check for the frozen-probe blends
+FAILED with probe AUC 0.9916 on fold 0 — impossible for a held-out fold. Cause: the verifier
+applied the shipped 5-way average of fold probes to fold-0 studies, and 4 of those 5 probes were
+TRAINED on fold 0. In-sample by construction. On the hidden test set no probe has seen any study,
+so the 5-way average is valid there; on a training fold only the fold-k probe is out-of-sample.
+Fixed: the verifier now checks (a) packaged-encoder embeddings vs the cached offline embeddings
+(encoder path), (b) the fold-k probe alone vs the Gate #0 probe OOF (probe path), (c) the blend
+arithmetic vs the registered per-fold score. The submit chain is gated on it. Rule to keep:
+**a member-averaged probe can never be validated on training data; validate its parts.**
+
+**kNN memory readout (user idea, 2026-09-10 17:57 → 20:45) — BETTER, 5/5 folds, +0.0167 OOF.**
+`scripts/wmil_dump_windows.py` (per-fold dump of the per-label top-32 windows in the head's 256-d
+space, `cache/wmil_windows/`, ~1.5 GB/fold, 0.16 s/study; `v2model._forward_window_mil` now returns
+`window_feat` in aux) → `scripts/knn_memory_gate.py` (label-specific cosine kNN, k=30, memory = train
+fold only; readouts knn/soft × max/mean; Gate #0 + blends + cohorts; `--mem-frac`, `--mem-kmeans`)
+→ `scripts/knn_memory_diag.py` (near-duplicate leak check). Registered `models/knn-memory-wmil/`
+(config, scores, preds_val/oof). CV 0.8787 ± 0.0072 vs 0.8620 ± 0.0095; OOF 0.8784 vs 0.8617; hard
+0.7172 vs 0.7049. Resid corr 0.95 → readout change, not a member. Duplicate check passed; k-insensitive;
+random 25 % memory keeps the gain, k-means prototypes lose it. Not yet on the LB. Next: 25 %-memory
+5-fold + vs-TTA 5-fold (running), then a submission kit with the memory shipped as a dataset.
+
+**LB: frozen V-JEPA-L probe blend = 0.937 (56144072)** vs 0.942 without it. +0.0060 local → −0.005 LB.
+Diversity blends on this LB are now 0-for-4, including a frozen member. The kNN-memory submission in
+flight is a readout change (resid corr 0.94 with the head), not a diversity member — but it is also
+delivered as a rank blend, so this result is the relevant prior for reading its LB number.
+
+**kNN-memory submission kit — verified on CPU (2026-09-10 21:23), GPU left to the user.**
+`src/dualstage/knn_memory.py` (HostMemory with manifest-hash check, `knn_member_scores`),
+`kaggle_v2.predict_systems(..., knn=True)` (one extra (k_eval=6, untransformed) pass per wmil
+member, memories moved to the device one member at a time, raw scores averaged over members,
+returned as `acc['probe:knn']` so `blend_with_probes` applies), `scripts/package_knn_memory.py`
+(seeded 25 % memory identical to the gate's `--mem-frac 0.25` draw; 2.8 GB, ~1.0 M windows /
+1.55 M label-views per fold), `scripts/verify_knn_package.py`, `scripts/make_knn_submission_kit.py`.
+Packaged path vs the scored offline arrays, 40 held-out studies x 12 labels, fp32 CPU vs fp16 GPU:
+fold 0 mean|Δ| 8.1e-4 / max 6.5e-3 / Pearson 0.99999; fold 2 1.4e-3 / 1.0e-2 / 0.99997 → PASS.
+Full notebook call chain on the 3 local test studies (CPU): 5/5 fingerprints, 5/5 memory hashes,
+kNN for 5 members, submission 3 rows 0 nulls, 482 s. Notebook `rsna-knee-wmil-tta-knn`
+(datasets: rsna-knee-wmil-weights, rsna-knee-knnmem, rsna-knee-code); chain
+`outputs/smoke_runs/knn_submit_chain.sh`, log `outputs/knn_submit.log`. Submitted on the user's
+explicit request.
+
+**HDBSCAN memory (user idea, CPU only) — WORSE than raw memory.** Folds 0,2 pooled, standalone
+0.8571 at best for clusters-only (~50 prototypes/label; mcs 25/100 collapse to 0.50–0.76) and 0.8733
+for clusters + noise singletons (~8.4k) vs 0.8826 raw and 0.8783 k-means-16k. 56–60 % density noise on
+every label and setting: no dense modes to compress. Fit on 15k/514k windows in 16-d PCA (stated
+limit). `outputs/knn_memory/hdbscan_folds02.json`, log `outputs/knn_hdbscan.log`. Memory-compression
+ranking now measured: raw > random 25 % (−0.001) > random 10 % (−0.002) > k-means 16k (−0.004) >
+HDBSCAN+noise (−0.009) > k-means 1k (−0.010) >> HDBSCAN clusters only.
+
+**LB: frozen DINOv2-L probe blend = 0.937 (56144071).** Same −0.005 as the V-JEPA blend. Two different
+frozen encoders, two different probes, the same loss — the rank blend at w=0.2 with a ~0.77-AUC member
+costs ~0.005 on the LB regardless of which encoder supplies it. Diversity blends: 0-for-5.
+
+**Submitted 56149885 (kNN memory readout on wmil+TTA), 2026-09-10 21:36**, on the user's explicit
+request. Kaggle kernel `dragoshh1984/rsna-knee-wmil-tta-knn` v1 COMPLETE, gate 3 OK. LB pending.
+
+**kNN memory — per-study view (`models/knn-memory-wmil/per_study_delta.csv`).** Per-study correctness =
+mean over 12 labels of the fold-rank of the true side (r if positive, 1−r if negative); Δ = kNN − head.
+Not symmetric noise: 51 % of studies improve, but the tails are lopsided — 1st pct −0.135, 99th pct
+**+0.254**; 783 studies gain > 0.05 vs 694 lose > 0.05. The five most-helped studies all have 0–1
+positive labels and were over-called by the head (correctness 0.37–0.47 → 0.76–0.86): the memory's
+neighbours from negative training studies pull near-normal knees back down, which is the lookalike
+mechanism the idea was built on. By positive count: 0 positives +0.031, 1 +0.023, 2 +0.008, 3 +0.002,
+4–6 −0.006/−0.007/−0.007 — multi-finding studies are mildly hurt (the mean-label vote regresses toward
+the neighbourhood). Worst hurt: head-confident studies at 0.91–0.96 correctness falling to ~0.70–0.74.
+Hard-cohort mean Δ +0.0023 vs typical +0.0068 on this per-study measure (the cohort AUC gain was
++0.0123; the two measure different things). Next formulation this suggests: a label-count-aware or
+logit-weighted vote to stop the regression on multi-finding studies.
+
+**Idea #1, learned kNN vote — SAME (+0.001 OOF), hard +0.006.** Nested fold-aware logistic stacker over head
++ kNN votes. Fixes the multi-finding regression (4-pos −0.006 → +0.003) but gives back the near-normal gain
+(0-pos +0.031 → +0.019): the fixed kNN rule's errors are a trade between the two groups, not a free
+inefficiency. Registered `models/knn-stack-wmil/`. Not worth a new kit on overall; the hard-cohort gain is
+the only argument for it. 2-fold cross-label fits are unreliable (0.8710) — do not stack on <3 folds.
+
+## 2026-09-10 22:05 — Idea #5 step 1: label-noise flags from OOF evidence, validated against an independent labeler
+
+`scripts/knn_label_flags.py` → `outputs/knn_memory/label_flags_v2.csv` (2,646 cells), `label_flags_v2_summary.json`.
+Revisits the INCONCLUSIVE 2026-08-23 confident-learning run with (a) the stronger window-MIL head and
+kNN memory as evidence and (b) a validator that is NOT the deriver's own confidence: the rule-based
+lexicon labeler (agrees with v2 on 87.5 % of cells), plus qwen (92.5 %, may be partly inside v2).
+Flag = top 5 % suspicion per (label, derived value); suspicion = fold-ranked OOF evidence against the
+derived label. Enrichment = validator disagreement on flagged vs unflagged cells of the same stratum.
+
+| detector | lexicon: disagree flagged | ctrl | ratio | diff ± se | qwen ratio |
+|---|---|---|---|---|---|
+| head + kNN | 0.214 | 0.121 | 1.76 | +0.092 ± 0.008 | 2.29 |
+| head only | 0.215 | 0.121 | 1.77 | +0.093 ± 0.008 | 2.28 |
+| kNN only | 0.218 | 0.121 | 1.80 | +0.096 ± 0.008 | 2.31 |
+| confident-learning v1 (old model), same budget | 0.201 | 0.122 | 1.65 | +0.079 ± 0.008 | 2.20 |
+
+**The flags find real label disagreement** (~11 SE above the control, consistent across both
+validators), unlike the v1 check that could not show it. But **~79 % of flagged cells still agree with
+the independent labeler**, so a flag is a candidate, not a verdict. The kNN adds nothing as a *detector*
+over the head (1.80 vs 1.77); the stronger model beats v1 modestly (1.76 vs 1.65); the two flag sets
+overlap 48.8 %. Strongest strata are derived NEGATIVES the model calls positive — Contusion 4.4×,
+PF OA 4.1×, MCL 3.5×, Lateral OA 3.4×, ACL 2.9× — i.e. likely false negatives in the derived labels; and
+Synovitis negatives disagree with the lexicon 52 % of the time when flagged (24 % unflagged), a label
+the labelers do not agree on at all. The 58 gold studies are uninformative: their training labels ARE
+the gold labels (0 % disagreement flagged and unflagged).
+Step 2 (not run, GPU): retrain with flagged cells down-weighted or softened toward the evidence. Caveat
+stands — local CV scores the same derived labels, so a genuine fix can read SAME/WORSE locally.
+
+**Record correction — report-text distillation evidence (checked 2026-09-10 22:25).** What exists:
+base fold 1 +0.0070 at λ=0.05 with the shuffled-report control below no-distillation (2026-08-17, one
+fold); DINOv2-small 5-fold **FLAT** (−0.0003, 3/5 folds). `models/distil-base-lam0.05-5fold` is **not a
+result**: it stopped at epoch 11 of fold 0 (curve file last written 2026-08-18 02:10), best 0.8457 on
+its last logged epoch (still rising) vs the 60-epoch control's fold-0 0.8505 — no scores file, no other
+folds. So distillation has never been measured multi-fold on DINOv2-base, and never on window-MIL. The
+training harness already supports it for window-MIL (`--text-emb` uses aux["pooled"] = mean window
+feature). Treat it as unmeasured, not as a known win.
+
+**#5 step 2 — launched 2026-09-10 22:45 (user asked for a submission with the label-noise flags).**
+`models/wmil-relabel-cv5`: the wmil-mlp-cv5 recipe exactly (DINOv2-base, unfreeze 6, lr 8e-6/1e-3, k_train 4 /
+k_eval 6, batch 4, 60 ep, patience 10, mlp head, top-32, seed 2026), all 5 folds, plus
+`--cell-weights cache/cell_weights_flags_v2.csv`: the 2,646 flagged cells of `label_flags_v2.csv` get their
+training loss weight x0 where the independent lexicon labeler also disagrees with the derived label (565) and
+x0.5 otherwise (2,081); weight mean 0.7759 → 0.7520. Targets Y and every holdout are untouched and the
+kept-study set is asserted unchanged (`train_v2_folds.apply_cell_weights`), so fold scores compare directly
+with wmil-mlp-cv5. Caveats, stated before the number exists: (1) CV scores against the ORIGINAL labels, so a
+genuine fix can read SAME/WORSE; (2) the flags came from out-of-fold models that trained on the other folds'
+labels — a second-order leak into local CV only, none into the test set. Lane
+`outputs/smoke_runs/gpu_lane_relabel.sh` (after #2): train → `wmil_tta_eval.py` → `package_v2_weights.py
+--system wmilrw` → `verify_v2_package.py` (must PASS) → kit (`make_wmil_submission_kit.py --system wmilrw
+--only-tta`) → `relabel_submit_chain.sh` (upload, push, log gate, submit) → then #3 distillation on folds 0,2.
+
+**Idea #2, kNN over TTA views — SAME.** 3-view kNN alone 0.8803/0.8919 vs single view 0.8775/0.8885; in the
+blend with the TTA head 0.8807/0.8922 vs 0.8803/0.8912. Head TTA already absorbs the variance reduction.
+Dumps `cache/wmil_windows_k10`, `cache/wmil_windows_k6shift` (folds 0,2); log `outputs/knn_tta.log`. Not
+worth a new kit for accuracy; the 2-TTA-view variant is a candidate runtime saving if the efficiency track
+matters. The relabel lane started immediately after (22:55).
+
+**Qwen-mix supervision on window-MIL — prepared 2026-09-11 00:40 (user request).** Label set = the
+2026-08-19 campaign's `cache/qwen_labels/combined_070pub_030qwen.csv` (0.7 published / 0.3 Qwen3-14B;
+same confidences, 2,028 cells flip at 0.5, target mean 0.3491 → 0.3182). New harness flag
+`train_v2_folds.py --train-label-table` (`train_targets_from_table`) swaps ONLY the training targets:
+weights, kept-study set, gold rows and holdout labels stay on `report_labels_v2`, so fold scores compare
+directly with wmil-mlp-cv5 — this fixes the circularity of `v2dino-qwencomb-labels`, whose logged fold
+scores were computed against its own training labels. Gate as pre-registered then: gold-58 OOF, plus the
+standard CV. Verified on CPU on the real label arrays (gold rows identical, 4,349 rows changed). Not yet
+launched: the GPU is held by `wmil-relabel-cv5`, which was started without `--resume` (no resume.pt), so
+stopping it loses its fold-0 progress.
+[09-11 00:39] GPU order (user): relabel -> its submission chain -> wmil-qwencomb-cv5 5 folds (--train-label-table, --resume) -> #3. Lane v2 outputs/smoke_runs/gpu_lane_v2.sh.
+
+**LB: kNN memory readout submission 56149885 = 0.941** (vs 0.942 without it). OOF +0.0112 → LB −0.001. The
+per-study analysis had shown the gain concentrated on near-normal studies over-called by the head; that is the
+part of the ranking the derived labels reward and the radiologist labels apparently do not. Sixth local-blend gain
+that did not transfer. Still not tested on the LB: the kNN readout ALONE (no rank blend) — OOF 0.8770 at 25 %
+memory, which would separate "blending hurts" from "the kNN signal does not transfer".
+
+**#5 step 2 result (2026-09-11 07:00) — SAME, leaning positive.** 5-fold CV 0.8654 ± 0.0078 vs 0.8620 ± 0.0085
+(+0.0034, 4/5 folds), OOF 0.8650 vs 0.8617, hard +0.0065, gold-58 +0.0107 (noise-level on n=58 but the first
+label change not negative there). Registered `models/wmil-relabel-cv5`. TTA fold 0: 0.8633 → 0.8697 (+0.0064,
+no-TTA path reproduced exactly). Submission chain armed; the LB is the real test because CV scores the same
+labels the intervention changes.
+
+**Submitted 56158545 (label-noise down-weighted window-MIL + TTA), 2026-09-11 07:36**, on the user's request. Isolates
+the label intervention against 56129528. Qwen-mix label run (`wmil-qwencomb-cv5`) started 07:22 on the GPU.
+
+**Two-label-set scoring (user request, 2026-09-11 09:00).** `scripts/score_two_labelsets.py`, output
+`outputs/two_labelsets.json`. All models +~0.010 on the Qwen-mix labels vs published; relabel gain holds on both
+sets (+0.0034 / +0.0031 CV; TTA +0.0020 / +0.0031); Qwen-trained fold 0 (best-so-far) −0.0022 old / −0.0001 new vs
+the best model. Status reports now carry old | new per fold for the best model and every label-intervention run.
+
+**LB result, 56158545 (label-noise down-weighted wmil×5 + TTA): public 0.938** (scored by 2026-09-11 13:10).
+vs 56129528 = 0.942, the identical recipe on the published training weights: **−0.004 on LB against +0.0019 OOF+TTA,
+5/5 folds up, hard +0.0068 locally.** Offset +0.068 vs window-MIL's +0.074. First same-architecture, non-blend
+retrain to lose on the LB; before this only blends (0-for-6 incl. kNN memory 0.941) had failed to transfer, and
+TTA (+0.0059 → +0.004) is still the only local gain that has transferred. Unresolved: whether −0.004 is public-subset
+noise. The paired difference of two highly correlated models is far less noisy than either score, but it is not
+measured here, and TTA's own LB effect was the same size. Hypothesis, not a finding: the flags come from the model's
+own out-of-fold disagreement with the derived labels, so down-weighting them teaches the model to trust its own
+priors; that is scored as neutral-to-positive against derived labels, but radiologist annotations may side with
+the report on some of those cells. Its gold-58 check was not negative (the first label intervention for which that held), on too
+few studies to arbitrate. Consequence for the Qwen-label run (`wmil-qwencomb-cv5`, also a training-target change): its
+local result cannot be assumed to transfer.
+
+**wmil-qwencomb-cv5, folds 0–2 closed (13:02)** — old / new labels: f0 0.8641 / 0.8786 (best ep 34), f1 0.8514 /
+0.8607 (ep 24), f2 0.8763 / 0.8868 (ep 22) vs wmil-mlp 0.8649 / 0.8777, 0.8485 / 0.8562, 0.8747 / 0.8855. Δ per fold
+old −0.0008 / +0.0029 / +0.0016 (mean +0.0012), new +0.0009 / +0.0045 / +0.0013 (mean +0.0022): SAME on every fold.
+The new-label lead exceeds the old-label lead by only ~0.001, so it is not merely fitting the Qwen labeler. Peaks
+come ~5 epochs later than the control on folds 1–2. Fold 3 started 13:02.
+
+**wmil-qwencomb-cv5 fold 3 closed (14:43)** — 0.8656 / 0.8774 (best ep 23, last ep 33 0.8614, train 0.9746) vs
+wmil-mlp 0.8587 / 0.8707: **+0.0069 / +0.0067**, the first fold past the 0.0044 band on both label sets; it beat the
+control's fold-3 best at three separate epochs (16, 21, 23). 4-fold mean Δ **+0.0027 old (3/4 folds up) / +0.0034 new
+(4/4)**. Caution: the per-fold pattern mirrors the label-noise retrain (f0 −0.0016, f1 +0.0047, f2 +0.0027,
+f3 +0.0073), whose +0.0034 CV became −0.004 on the LB. Fold 3 favours both training-label interventions about
+equally. Fold 4 started 14:43.
+
+**wmil-qwencomb-cv5 CLOSED (2026-09-11 16:26), all 5 folds** — config: wmil-mlp recipe unchanged (DINOv2-base,
+last 6 blocks @ 8e-6, window-MIL mlp head, top-32 → max, k_eval 6, patience 10, seed 2026); only change
+`--train-label-table cache/qwen_labels/combined_070pub_030qwen.csv`; holdout labels = published report_labels_v2 + gold.
+Fold 4 0.8655 / 0.8813 (best ep 24, stopped ep 34) vs 0.8630 / 0.8736. **CV 0.8646 ± 0.0079 old / 0.8770 new vs
+0.8620 / 0.8728 (+0.0026 / +0.0042)**; rank-pooled OOF 0.8644 vs 0.8617, hard 0.7069 vs 0.7049 (+0.0020), typical
+0.8776 vs 0.8752, gold-58 0.8946 vs 0.8843. Train AUC at best epoch 0.9577 (vs its own targets) vs
+control 0.9498. Best epochs 34/24/22/23/24 vs the control's peaks, typically ~5 later.
+Statistics on the 5 per-fold deltas: paired t 2.10 p=0.104; Nadeau–Bengio corrected t 1.40 p=0.234; Wilcoxon
+signed-rank p=0.125. **Verdict SAME** by the 0.0044 rule — not distinguishable from the label-noise retrain
+(+0.0034 CV) either.
+Per label (OOF, vs control): Lateral Meniscus +0.0146 (relabel +0.0173), Baker's +0.0083, MCL / Medial Meniscus
++0.0034, PF OA −0.0047, Fracture −0.0017. Per study (mean |y − rank pred| over labels): 1,628 studies helped by
+>0.02, 1,566 hurt — broad and nearly symmetric, a small positive shift; the hard cohort's mean error got slightly
+WORSE (−0.0038) while its AUC rose +0.0020, typical +0.0016. Largest movers (all typical): helped
+…36193046 (f2) +0.229, …96791010 (f3) +0.227; hurt …11371400 (f3) −0.304, …13158644 (f3) −0.296 — the worst-hurt
+list is 4/5 fold 3, the fold with the biggest AUC gain, so fold 3's ranking changed a lot in both directions.
+**Per-study delta correlates 0.505 with the label-noise retrain's**: the two training-label interventions shift the
+same studies, and that retrain lost 0.004 on the LB. Registered `models/wmil-qwencomb-cv5`
+(scores.json carries rank-pooled cohorts, gold58, two-label CV, control). TTA eval (`wmil-qwencomb-cv5-tta`) running.
+
+**wmil-qwencomb-cv5 + TTA (16:47)** — no-TTA path reproduced all 5 recorded folds exactly. TTA gain +0.0069 /
++0.0011 / +0.0076 / +0.0076 / +0.0044 (CV 0.8646 → 0.8701, 5/5). **CV 0.8701 old / 0.8826 new vs wmil+TTA 0.8679 /
+0.8778 (+0.0022 / +0.0048)**; per fold old +0.0016 / −0.0022 / +0.0041 / +0.0068 / +0.0005 (4/5). OOF(rank) 0.8699 vs
+0.8677, hard 0.7127 vs 0.7121, typical 0.8830 vs 0.8810. Versus the relabel+TTA submission (LB 0.938): +0.0002 old,
++0.0017 new, hard −0.0062. SAME. Fold 1's TTA gain is unusually small (+0.0011 vs +0.0036…+0.0076 on every other
+fold of the three runs) and is the one fold where it falls behind wmil+TTA. Two-label table:
+outputs via `scripts/score_two_labelsets.py` (qwencomb+TTA f0–f4 new 0.8839 / 0.8634 / 0.8940 / 0.8854 / 0.8864).
+
+**#3 report-text distillation on window-MIL — crashed at step 0 (16:48), fixed, relaunched.** `RuntimeError: size of
+tensor a (16) must match b (4)` in the text term: `_forward_window_mil` returned `aux["pooled"] = w.mean(1)`, one
+vector per SERIES (N = 4 studies × 4 slots), while the text target is one vector per STUDY. Only consumer of
+`aux["pooled"]` is the distillation term, so no earlier result is affected. Fix (`src/dualstage/v2model.py`): mean
+over a series' windows, then `index_add_` / `bincount` mean over each study's present series → (B, d_model), the
+same contract as the CLS path's masked mean. Checked against an explicit per-study loop (max |diff| 3e-4 in fp16)
+and a 64-study, 1-epoch overfit-gate smoke (`outputs/smoke_runs/wmil-distil-smoke`): step-0 bce 1.0083, text
+1.0207, λ·text = 5.1 % of bce — the loss-scale audit clears; forward, loss and eval contract run end to end.
+The augmentation lane (queued after #3 by the user) was stopped while still waiting — no training had started —
+and relaunched behind the fixed #3 in one lane, preserving the requested order.
+
+**Submitted the Qwen-mix label pair, 2026-09-11 17:46 (user request): 56167458 (no TTA) and 56167461 (+TTA).**
+Same 5 checkpoints for both, so the pair isolates TTA; each isolates training labels against its LB control
+(56129452 = 0.938 / 56129528 = 0.942). Packaged as `wmilqw` on CPU because #3 held 30 of 32.6 GB GPU; the usual
+GPU full-holdout verify was replaced by a CPU prediction-level check (scratchpad `verify_pkg_vs_oof_cpu.py`,
+log `outputs/wmil_qwencomb_verify_cpu.log`): package-only rebuild vs the run's saved OOF on the first 40 holdout
+studies of every fold, ΔAUC +0.00000 and min per-label Spearman 1.00000 on 5/5 folds. Fingerprint tolerance on
+Kaggle is 1e-2 absolute, so CPU-computed fingerprints pass on T4 (confirmed: 5/5 ok). Chain
+`outputs/smoke_runs/qwen_submit_chain.sh`, log `outputs/qwen_submit.log`, which also polls the LB. **LB: 56167458 (no TTA) = 0.937** vs control 56129452 = 0.938 (−0.001; local OOF +0.0027,
+4/5 folds). Offset +0.073 vs window-MIL's +0.076. Second training-label change in a row that is flat-to-negative on
+the LB after a small local gain (label-noise: +0.0019 OOF+TTA → −0.004). **LB: 56167461 (+TTA) = 0.941** vs control 56129528 = 0.942 (−0.001; local
+OOF+TTA +0.0022, 4/5 folds); offset +0.071 vs +0.074. TTA's LB effect is identical on both label sets (+0.004), so the
+pair is internally consistent: training on the Qwen mix costs ~0.001 on the public LB with or without TTA. Neither
+training-label intervention transferred (label-noise −0.004, Qwen mix −0.001/−0.001); the offset shrinks by ~0.003
+under both, i.e. the local gain is measured against labels the LB does not reward. Best submission remains 56129528.
+
+**#3 report-text distillation on window-MIL (λ=0.05, Qwen3-Embedding-0.6B emb_nolang), fold 0 closed 18:50** —
+`models/wmil-distil-lam0.05`: best 0.8605 @ep26 (train 0.9606), stopped ep36 (holdout 0.8595, train 0.9824) vs
+wmil-mlp 0.8649 @ep33 (train 0.9708). Two label sets: **0.8605 / 0.8723 vs 0.8649 / 0.8777 → −0.0044 / −0.0054**.
+Exactly at the noise floor on old labels, just past it on new — borderline, one fold, not a verdict. Curve:
+trailed by up to 0.019 in the warm-up (ep 3–5), level from ep 10, peaked 7 epochs EARLIER than the control and
+never reached its late peak. Step-0 loss scale λ·text = 8.9 % of BCE. Prior distillation evidence was fold 1 on the
+CLS family (+0.0070) and a 5-fold small-backbone SAME (CV 0.8488 vs 0.8490), so the effect has not yet replicated
+beyond one fold. Fold 2 running. Next formulations if it stays flat: λ=0.01 (λ ordering was monotone 0.05 > 0.2 ≫ 0.5,
+so the optimum may lie lower) and aligning the text target to the top-k WINDOW features the head actually scores
+rather than the mean-pooled study vector.
+
+**#3 CLOSED (2026-09-11 20:57), folds 0,2** — fold 2 best 0.8790 @ep26 (train 0.9597), stopped ep36 (0.8762 / 0.9820)
+vs control 0.8747 @ep17 (train 0.9119). Two label sets per fold: f0 **0.8605 / 0.8723 (−0.0044 / −0.0054)**, f2
+**0.8790 / 0.8860 (+0.0043 / +0.0005)**. 2-fold mean old 0.8698 vs 0.8698 (**±0.0000**), new 0.8792 vs 0.8816 (−0.0024).
+Rank-pooled over folds 0+2 (1,818 studies): 0.8693 vs 0.8694, hard 0.7069 vs 0.7155 (**−0.0086**, 165 studies),
+typical 0.8825 vs 0.8810 (+0.0015), gold 0.8782 vs 0.8917 (17 studies only). Per label: Medial Meniscus +0.0078,
+Lateral OA +0.0074, MCL +0.0055, Fracture −0.0143, Lateral Meniscus −0.0035. Per study: 661 helped / 669 hurt by
+>0.02, mean +0.0004 — symmetric noise with a small shift away from the hard tail. **Verdict SAME** (the two folds
+disagree in sign by the same size). Train AUC at best epoch is lower on fold 0 (0.9606 vs 0.9708) and much higher
+on fold 2 (0.9597 vs 0.9119, because the control peaked 9 epochs earlier) — the aux term does not act as a
+consistent regulariser. Not proven dead (one λ, 2 folds, hard cohort moved the wrong way): the next formulations
+remain λ=0.01 and window-level text alignment; neither is queued.
+The augmentation lane's GPU guard is holding at 20:57: the user's locate-3d job took the freed memory (27.3 GB),
+free 3.5 GB < 15 GB needed.
+
+**Submitted the distillation pair, 2026-09-12 00:47/00:49 (user request): 56173031 (no TTA), 56173040 (+TTA).** Only
+2 members exist (folds 0,2), so the LB comparison against the 5-member controls is confounded by member count; a
+2-member wmil-mlp control (folds 0,2) would isolate distillation but was not submitted. Packaging needed a code change:
+`scripts/package_v2_weights.py --drop-prefix text_proj.` removes the training-only text head from the packaged copy
+(build_member refuses unexpected keys; the head is not on the prediction path) — default behaviour unchanged. CPU
+verify of the stripped package against saved OOF: ΔAUC 0.00000, min Spearman 1.00000 (40 studies/fold). Chain bug:
+`kaggle competitions submit` printed nothing on success, the chain's `grep success` read that as failure and slept to
+retry after UTC midnight, which would have DUPLICATED 56173031; stopped by hand, TTA gated and submitted manually.
+Fix for future chains: confirm a submission by its presence in `competitions submissions`, never by CLI stdout.
+
+**LB: 56173031 (distillation, 2 members, no TTA) = 0.921** vs 56129452 (5 members, no distillation) = 0.938: −0.017.
+Not attributable yet — the only measured member-count cost is DINOv2-small ×5 0.915 → ×1 0.899 (−0.016), so 2 members
+alone could plausibly cost ~−0.01. The single-fold submission (wmil fold 0, no distillation; queued after UTC midnight)
+separates the two: if it scores ≥ 0.921 with ONE member, distillation is costing on the LB.
+
+**LB: 56173040 (distillation, 2 members, +TTA) = 0.926** vs 56129528 (×5 + TTA) = 0.942: −0.016, the same gap as the
+no-TTA pair (−0.017). TTA transferred +0.005 (0.921 → 0.926), consistent with +0.004 on both earlier pairs, so the
+distillation weights respond to TTA normally; the deficit is entirely in the member-count/distillation component.
+
+## 2026-09-11 09:40 — Augmentation screen, queued after lane v2 (user request)
+
+**What the pipeline already had** (wmil-mlp recipe): rigid affine (rot ±8°, zoom-in 0–8 %, shift ±5 %), multiplicative
+intensity ±10 %, slice-position jitter, slot dropout p=0.2. Deliberately NO flips (laterality normalisation; knees
+have a canonical orientation). Measured before, other families: coarse dropout p=0.25 −0.0007 (baseline family,
+2/5), mirror-to-opposite-knee +0.0018 (DINOv2-base CLS, 3 folds, null). Mixup was started once
+(`v2base-mixup04`, 9 epochs of fold 1) and never measured.
+
+**What past RSNA winners used** (research 2026-09-11):
+- Lumbar spine 2024, 1st: RandomBrightnessContrast p=0.25; ShiftScaleRotate(shift 0.1, scale ±0.1, rot 20, p=0.5);
+  coordinate/slice-index jitter (the author calls the slice shift crucial). 2nd: heavy augs, sequence-order flip,
+  left/right mixing across sequences, manifold mixup on embeddings, 9-rotation TTA.
+- Abdominal trauma 2023, 1st: Perspective, H/V flips, Rotate ±25. 2nd: HFlip, ShiftScaleRotate, colour, blur,
+  ElasticTransform + CutMix p=0.5 (2D) / p=1.0 (crop models).
+- Cervical spine 2022, 1st: mixup on images + targets (2.5D CNN + LSTM).
+- Intracranial hemorrhage 2019, 1st: ShiftScaleRotate, random resized crop, HFlip.
+- Pulmonary embolism 2020 (top solutions): random crop at train, centre crop at test.
+
+**Arms** (`outputs/smoke_runs/gpu_lane_aug.sh`, folds 0,2, one change each, control wmil-mlp-cv5 0.8649/0.8747,
+scored on old AND new labels): `aug-affine-strong` (rot 20, shift 0.10, zoom 0–15 %), `aug-intensity05`
+(new `intensity_bag`: per-series contrast/brightness/gamma + noise 30 % + blur 20 %, p=0.5), `aug-mixup04`
+(existing `mixup_bag`, α=0.4), `aug-cutmix05` (new `cutmix_bag`, same box across a study's slices, labels mixed
+by replaced-evidence fraction — an approximation for a MIL readout, stated), `aug-erase025` (coarse dropout on
+window-MIL). Not queued, with reasons: flips / slice-order flip (change laterality labels; mirror measured null),
+elastic/perspective (not yet implemented; next if geometry pays), manifold mixup on window features (needs a
+MIL-specific mixing rule; next if pixel mixup pays). New flags default off, so every existing command is unchanged.
+
+**Augmentation research extended to top-10 solutions (2026-09-11 10:15)** — `docs/augmentation_research_rsna.md`.
+Prevalence across 16 top solutions with details: affine ~11, flips (with label swap) ~9, brightness/contrast/gamma
+~7, blur/noise ~5, elastic/distortion ~5, random crop ~4, mixup family ~4, coarse dropout 2, CutMix/mosaic 2. Queue
+reordered accordingly and two arms added: `aug-mirror05` (flip + medial/lateral swap, never measured on window-MIL)
+and `aug-elastic05` (new `elastic_bag`, smooth warp shared across a series). CutMix moved last (1 of 16 winners).
+
+## 2026-09-12 01:15 — Efficiency candidates: single fold and full-data model (user request)
+
+**Why.** The efficiency score is AUC/(0.5 − maxAUC) + runtime/32400, so at maxAUC ≈ 0.954 one 0.001 AUC ≈ 71 s of
+runtime. Timing lines from today's four 3-study Kaggle T4 runs: decode ≈ 1.3 s/study (fixed), inference ≈ 0.75 s/study
+per member without TTA and ≈ 2.2 s/study with it. Projected at ~1300 studies: 5 members no TTA ~1.8 h, 5 + TTA ~4.5 h
+(matches the recorded ~4.7 h of 55576730), 1 member no TTA ~45 min, 1 + TTA ~1.3 h. 5→1 members saves ~64 min ≈ 0.054
+AUC-equivalent against a measured member-count cost of −0.016 LB (DINOv2-small 0.915 → 0.899); TTA on 1 member costs
+~32 min ≈ 0.027 for a measured +0.004 → skipped. Projections rest on 3 studies (±20 %).
+
+**(1) Single fold** — notebook `rsna-knee-wmil-f0`: `predict_system(system='wmil', only_folds=[0])` on the already-verified
+5-member `rsna-knee-wmil-weights`; no new upload. Kaggle gates passed (restricted to fold 0 of 5, fingerprint, 1 member,
+no TTA, 0 nulls). Submit returned `400 Bad Request` at 00:57 — the 6th submission of the UTC day, i.e. the daily limit;
+`outputs/smoke_runs/f0_submit_chain.sh` retries after 00:05 UTC and checks the submissions list first (no duplicates).
+
+**(3) Full-data model** — new `scripts/train_v2_folds.py --full-data --swa-start A --swa-end B` (default off, all other
+runs unchanged): trains on every labelled study; the per-epoch "holdout" is the `--folds` study set, IN-SAMPLE, logged as
+a monitor only; no early stopping; the checkpoint is the uniform weight average of epochs A..B, after which training
+stops; the LR schedule is still built for `--epochs` so the averaged epochs sit where the 5-fold peaks did (best epochs
+17/24/25/31/33, median 25). The running average is stored inside resume.pt (one atomic write per epoch, so a kill cannot
+double-count an epoch). CPU smoke (8 studies, 3 epochs, average 2-3, `outputs/smoke_runs/wmil-full-smoke`): stopped at
+epoch 3, best.pt == the stored average and != the last-epoch weights, and a `--resume` rerun restored the 2-epoch average
+and reproduced the same checkpoint. Queued as lane v7 (`outputs/smoke_runs/gpu_lane_v7.sh`) after aug-affine-strong:
+`models/wmil-full-avg22-30` (60-epoch OneCycle, average epochs 22-30) → package `wmilfull` → CPU path check → no-TTA
+notebook → `full_submit_chain.sh` (submission confirmed via the submissions list) → the remaining 6 augmentation arms.
+No local held-out score can exist for this model; its only test is the LB against the single-fold submission.
+
+**Single fold submitted 2026-09-12 03:05 as 56174562** (retry after the UTC-midnight reset, confirmed once in the
+submissions list). **LB 0.918** — −0.020 vs the 5-member 56129452 (0.938): the measured cost of dropping to one
+window-MIL member on the public LB. It also resolves the distillation confound: one plain member 0.918 < two
+distillation members 0.921, so the distillation pair's −0.017 is explained by member count (1→2 members plausibly
+worth more than +0.003); distillation is not shown to cost, nor to help. Efficiency: at maxAUC ≈ 0.954, 0.020 AUC ≈
+1,420 s ≈ 24 min, against ~64 min of runtime saved by the projection, so the single member remains the better
+efficiency candidate unless the hidden-test runtime is far from the 3-study projection. The full-data model (same
+runtime) is the next attempt to recover part of the 0.020.
+
+**Augmentation screen, arm 1 `aug-affine-strong` (rot ±20°, shift ±10 %, scale 15 %; was ±8° / 5 % / 8 %), fold 0 closed
+2026-09-12 02:38** — paused 21:07–00:40 for the user's GPU work and resumed from epoch 1 via --resume (shared GPU at
+start: 6 allocator OOM retries, no crash). Best 0.8656 @ep29 (train 0.9552), stopped ep39 (0.8620 / 0.9750) vs
+wmil-mlp 0.8649 @ep33 (train 0.9708), last 0.8595 / 0.9869. Two label sets: **0.8656 / 0.8770 vs 0.8649 / 0.8777 →
++0.0007 / −0.0007, SAME**. Train AUC at the best epoch is 0.016 lower and the post-peak holdout decays less (last epoch
++0.0025 vs the control's last epoch): the stronger affine regularises as intended but does not move the peak on this
+fold. Fold 2 started 02:38.
+
+**aug-affine-strong CLOSED (2026-09-12 04:44), folds 0,2** — fold 2 best 0.8758 @ep31 (train 0.9608), stopped ep41
+vs control 0.8747 @ep17 (train 0.9119). Two label sets: f0 0.8656 / 0.8770 (+0.0007 / −0.0007), f2 **0.8758 / 0.8856
+(+0.0011 / +0.0001)**; 2-fold mean 0.8707 / 0.8813 vs 0.8698 / 0.8816 (**+0.0009 / −0.0003**). Rank-pooled f0+f2: 0.8702 vs
+0.8694, hard 0.7091 vs 0.7155 (-0.0064), typical 0.8827 vs 0.8810 (+0.0017), gold
+0.8913 vs 0.8917 (17 studies). Per label: best Lateral Meniscus +0.0132, Contusion +0.0104; worst Fracture -0.0078,
+MCL -0.0072. Per study: 634 helped / 621 hurt by >0.02. **Verdict SAME.** Mechanism reading: the
+stronger affine regularises on fold 0 (train AUC at the peak 0.9552 vs 0.9708, slower post-peak decay; peak at
+ep29 vs 33) and delays the peak on fold 2 (ep31 vs 17), without raising the peak; the hard cohort moved the wrong way (−0.0064) — the model is not capacity- or geometry-starved at this augmentation level. Not dead: it is a
+variance-reduction-type change, the kind that has transferred to the LB (TTA), so if a 5-fold run is ever made it
+should be judged on the LB, not on this 2-fold SAME.
+
+**Submitted 2026-09-12 06:36 — 56177732: window-MIL ×1 FULL-DATA, no TTA** — `models/wmil-full-avg22-30`: wmil-mlp recipe
+trained on all 4407 studies, 60-epoch OneCycle schedule stopped at 30, weights = uniform average of epochs 22–30 (training
+exit 0 at 06:29, 6,306 s). No held-out score exists (in-sample fold-0 monitor of the average 0.9566 — not a score). Package
+`wmilfull` (346 MB, 1 member); CPU path check vs the run's saved predictions ΔAUC 0.00000 / Spearman 1.00000; Kaggle gates
+passed (fingerprint, no TTA, 1 member, 0 nulls); confirmed once in the submissions list. Compare with 56174562 (single
+fold, 0.918): same runtime, so the LB difference is what training on all the data is worth. **LB 56177732 = 0.935** (scored by 07:20): +0.017 over the single fold (0.918),
+−0.003 vs the 5-member ×5 no-TTA (0.938). Training one model on all 4407 studies with the epoch-22–30 weight average
+recovers 85 % of what the 5-fold ensemble adds, at one-member runtime. Efficiency at maxAUC≈0.954: −0.003 AUC ≈ 3.6 min
+of runtime against ~64 min projected saved vs ×5 → the full-data model is the efficiency final candidate. Local proxy
+cannot see this: it has no holdout by construction.
+
+**Augmentation screen arm 2 `aug-intensity05` (contrast/brightness/gamma jitter on 50 % of bags), fold 0 closed
+2026-09-12 08:37** — best 0.8628 @ep29 (train 0.9633), stopped ep39 (0.8574 / 0.9811) vs wmil-mlp 0.8649 @ep33 (train
+0.9708), last 0.8595 / 0.9869. Two label sets: **0.8628 / 0.8768 vs 0.8649 / 0.8777 → −0.0021 / −0.0009, SAME.** Tracked the
+control within ±0.005 at matched epochs from epoch 13 on; slightly less overfit at the peak (train −0.0075). Fold 2
+started 08:37.
+
+**2026-09-12 14:58 — augmentation screen resumed after the user's pause (lane v8, `outputs/smoke_runs/gpu_lane_v8.sh`).**
+Code change: `train_v2_folds.py --resume` now skips a fold whose resume.pt shows it had already early-stopped
+(`start_ep - best_ep >= patience`); before, the loop trained one extra epoch past the stop point because the patience
+check runs after an epoch, which could silently move a closed fold's result. Default behaviour for unfinished folds and
+for `--full-data` runs is unchanged. Verified on the live resume: aug-intensity05 fold 0 logged "already early-stopped
+at epoch 39 … not training further" and kept BEST 0.8628 @ep29; fold 2 resumed from epoch 17 (best 0.8716 @ep13).
+Queue: intensity05 fold 2 → mirror05 → mixup04 → elastic05 → erase025 → cutmix05, same GPU guard (≥12 GB free, OOM retry).
+
+**2026-09-12 15:10 — augmentation screen STOPPED by the user ("we'll do this at a later time").** Lane v9 and
+`aug-intensity05` stopped at fold 2 epoch 19 (best 0.8716 @ep13, resume.pt saved); fold 0 closed at 0.8628. Remaining
+queued arms never started: mirror05, mixup04, elastic05, erase025, cutmix05. Every augmentation — screened, queued, and
+seen in top RSNA solutions but not implemented — plus resume commands: `docs/NEXT_STEPS_augmentation.md`.
+
+## 2026-09-13 — 3D-lift branch (`NEXT_STEPS_3d_lift.md` is the live record): `tamaraw` (3D lift) vs `quoll` (no-geometry control)
+
+Hypothesis: window-MIL never lets planes see each other. Placing every slot series in one header-aligned 3D frame
+and learning cross-plane correspondence at the same voxel adds signal. Arms were renamed from the plan's draft names
+because those names were already used: tamaraw (was saola), quoll (numbat), sifaka (hirola), serow (kouprey K2),
+takahe (kouprey K1); deferred hutia (olm) and babirusa (solenodon).
+
+**Pipeline, all verified before any learning (CPU):**
+- **S1 manifest:** 20,130 slot-series; slice order equals the 2D order on 100 %; `lat_of` output identical to the 2D build.
+- **S2 slice cache:** 678,385 slices, bit-identical to `dualstage_24sl_336px` on every sampled series (50 random
+  studies plus the crop-skipped, non-square and decode-failure paths); 13.4 min to build.
+- **S4 geometry test:** true geometry beats the wrong-study control on 199/199 studies.
+- **S9 window → 3D mapping:** 20 windows re-rendered from DICOM, bit-identical.
+- **Found, not fixed:** `n_distinct` is wrong for right-knee sagittal slots (reads 24 on 4,203 of 4,544; true mean 18).
+
+**Decisions (coordinator, 2026-09-13):**
+1. **Mixed-position studies** — 8 studies with series from both knees. Slots more than 100 mm from the reference
+   slot's crop centre are absent in BOTH arms, and the frame is centred on the reference slot (18 slots dropped).
+2. **The 151 opposite-side slot-series** in 35 studies keep the 2D cache's study-side mirroring. All sit more than
+   40 mm from the midline, so none is in the 20 mm dead zone.
+3. The manifest stays CSV/npz.
+
+**S3 — frozen token dump (GPU, shared with binturong-f134):**
+- Encoder: timm `vit_base_patch14_dinov2.lvd142m` @336, frozen, fp16.
+- Input: a triplet around every DICOM slice, (k−1, k, k+1); right-knee sagittal reversed.
+- PCA-64, label-free, fit on 2,030,325 tokens from 400 random studies (seed 2026). Explained variance 0.730
+  (128 components: 0.825).
+- Speed: 593 img/s alone (1.4 GB), 525–530 img/s during the dump.
+- Output: `cache/lift3d_tokens_dinob_pca64/tokens.f16` [678,385, 24, 24, 64].
+- The fold-0 results follow below as they complete.
+
+**S3 acceptance (PCA probe) — FAIL.** Logistic probe on the per-slot mean token, fold 0, each representation at its
+own best C (0.0005–0.2 swept): 768-d **0.7962**, PCA-128 **0.7832**, PCA-64 **0.7751**. Gaps to 768-d: PCA-64
+0.0211, PCA-128 0.0130; the bar is 0.005. Stronger regularisation widened the gaps, so this is not a grid artefact.
+Per the plan, S7 uses PCA-128 (`cache/lift3d_tokens_dinob_pca128/`, same PCA basis, re-dumped). The 0.013 gap is
+still open. Next formulations if the lift proves representation-limited: PCA-256, or a learned projection.
+
+**S5 Gate #0 — PASS on both views; the geometry-pooled view adds nothing over the mean token.** Residual R² gap
+vs a shuffled control: (b) per-slot mean PCA-64 token **+0.0331**; (a) lifted 32³ → 4³ pooled, 24,582-d **+0.0332**.
+Probe AUC 0.7773 / 0.7813. Nested blend with wmil-mlp-cv5 OOF 0.8617 → 0.8698 / 0.8699 (+0.0081 / +0.0082).
+Ridge α was swept 1e2–1e7, and the candidate optima are interior. Reading: the frozen tokens hold information
+window-MIL lacks, but a ridge sees no benefit from spatial layout. That question is left to the 3D CNN;
+this is not a kill gate.
+
+**S6 init-loss finding (fixed before any run was scored).** The top-k and max readouts were biased high at default
+init: mean prediction 0.64 for tamaraw, 0.80 for quoll (init loss +59 %). The final layers are now zero-initialised;
+init loss 0.5778 = its p = 0.5 expectation.
+
+**S6 component overfit (64 label-diverse studies, train = eval, no augmentation, 60 epochs / 240 steps):**
+- Results: tamaraw **0.9386**, quoll **0.9334**. Both miss the 0.98 bar, and both were still rising at the end.
+- Not a label ceiling. A model reproducing the soft targets exactly would score AUC 1.0000. The weighted-BCE floor
+  is 0.256; the final losses were 0.350 / 0.357.
+- Gradients reach adapter and stem (clip rate 0 %); update/weight ratios are 1e-4 to 8e-3.
+- Both arms stall at the same level despite a 240× difference in parameters (3.7 M vs 15.6 k). That points to the
+  test's short schedule rather than a tamaraw-specific defect.
+- **tamaraw, 200 epochs / 800 steps: PASS.** It first reaches ≥ 0.98 at epoch 103 and peaks at **0.9946** @ep189.
+  Final loss 0.273 vs the 0.256 floor. On this schedule it was already 0.9484 at epoch 60, so the 60-epoch test was
+  horizon-limited. The adapter → stem → 3D CNN → top-16 readout can memorise 64 studies; the component-overfit check
+  is cleared by the longer run (`outputs/smoke_runs/lift3d_tamaraw_overfit64_e200/report.html`).
+- quoll's 200-epoch confirmation was queued after the fold-0 screens (cancelled with the queue, see below).
+- The full fold-0 runs have about 55× more optimizer steps than the overfit test, so its short-horizon limit does not
+  apply to them.
+
+**`tamaraw` fold 0, lr 1e-3 — PARTIAL, stopped at epoch 14 of 60 by user decision (underfitting). Registered as the
+lr-1e-3 reference, not a verdict** (`models/tamaraw`, campaign `lift3d`).
+- Config: PCA-128 tokens, 3,748,396 params, batch 16, OneCycle max_lr 1e-3, wd 0.02, slot drop 0.15, token drop 0.1,
+  full grid jitter, top-16 of 512 @8³, seed 2026, LLM v2 labels + gold.
+- Result: best **0.7394 @ep14** (= the last epoch run), in-epoch train 0.7451, hard **0.5352**, typical 0.7527.
+- Curve: val 0.519 → 0.708 by epoch 4, flat ~0.72 over epochs 5–11 around the OneCycle peak, then 0.733 / 0.735 /
+  0.739. Train tracked val within 0.01 throughout, so this is underfitting, not overfitting.
+- Vs `wmil-mlp-cv5` fold 0 (0.8649): −0.1255. Vs frozen `pangolin` (0.8343): −0.0949.
+- Instrumentation at stop:
+  - gradient reaches every module group on every step (except step 1, the zero-init head);
+  - clip rate 0.1 %, no non-finite values;
+  - update/weight: trunk 4e-3–1e-2, head ~7e-4.
+- Cost: 93–103 s/epoch, 4.5 GB. binturong-f134 epochs during it: 453 s / 468 s (+21 / +25 %), then 463 s (+23 %)
+  after renicing to 10 / ionice 7.
+- Stopped cleanly: queue → chain → trainer and workers; verified with ps / nvidia-smi.
+
+**Retry plan (user direction 2026-09-13):**
+- LR range tests for tamaraw and quoll (every baseline gets its own LR).
+- Then, one GPU job at a time on fold 0:
+  - `anoa`: tamaraw with only max_lr changed.
+  - `quoll` at its own LR: the diagnostic control.
+    - Near pangolin (~0.83) → the 3D network is the bottleneck.
+    - Also ~0.73 → the token pipeline is.
+  - `bongo`: anoa + 16³ readout (top-128 of 4,096, same volume fraction) + regularisation halved + head lr ×10. A
+    "does anything fix underfitting" probe, to be split only if it helps. The head ×10 group went here, not into
+    anoa, so anoa remains a pure LR change.
+- Promotion bar +0.004; no fold-2 launch.
+
+**LR range tests (fold-0 train split, batch 16, augmentation on, 400 steps, lr 1e-5 → 1e-1) — tamaraw's lr was not
+too low.**
+- **Built-in rule unusable.** It picked tamaraw 6.9e-3 and quoll 5.7e-4. Its "steepest descent" (1.8e-5) was EMA
+  warm-up, and tamaraw's loss minimum sat on a high-lr plateau where the gradient norm had fallen to 0.25× its
+  pre-onset level. That looks like collapse toward the label prior, not an optimum.
+- **Robust re-analysis** (`scripts/lift3d_lr_range_analyze.py`): 41-step moving-average loss after a 60-step skip,
+  local slope vs log lr, instability onset = loss rise / gradient-norm spike / non-finite gradient. Median over 5
+  estimator settings.
+- **tamaraw:** steepest 4e-5–1e-4; onset 9.4e-4–1.9e-3 (gradient norm 0.2 → 0.9 at 2–3e-3); **chosen 2.3e-4**.
+  The underfitting run at 1e-3 sat at the onset.
+- **quoll:** steepest 3e-4–5e-4; onset 1.3e-3–4.4e-2 (loss 0.62 at 0.1, 2 non-finite gradients at ≥ 6.4e-2);
+  **chosen 8.9e-4**.
+- **CORRECTION (found 2026-09-13 21:3x while automating the rule): quoll's lr was not the median.** Its 5
+  suggestions were 6.4e-4 / 9.7e-4 / 1.0e-3 / 1.0e-3 / 8.9e-4, so the median is **9.7e-4**
+  (`lift3d_lr_range_analyze.py --sensitivity` gives 9.65e-4). 8.9e-4, the fifth setting's value, was used by
+  mistake.
+  - quoll fold 0 therefore ran at a max_lr 8 % below the rule. That is inside the suggestion spread
+    (6.4e-4–1.0e-3), so no material effect is expected on its 0.8002; this has not been measured.
+  - quoll-f2 keeps 8.9e-4 so both quoll folds share one config.
+  - tamaraw's 2.3e-4 was the correct median (suggestions 2.9 / 2.9 / 1.2 / 1.2 / 2.3e-4), re-verified by the
+    analyzer.
+- **Consequence:** `anoa` tests a ~4× lower max_lr, following the spec (range-test value). A higher lr is
+  contraindicated by the sweep and was not run. If anoa fails to beat 1e-3, a direct 3e-3 arm would settle the
+  high side.
+- **Caveats:** a 400-step sweep confounds lr with training progress; batch-16 loss noise is about ±0.05.
+- Curves: `outputs/lift3d/lr_range_{tamaraw,quoll}{,_analysis}.png`. Queue: anoa → quoll → bongo (bongo body lr
+  2.3e-4, head ×10).
+
+**`markhor` added (coordinator, 2026-09-13): tamaraw with ONLY max_lr 3e-3** (OneCycle pct_start 0.15, clip 5, all
+else as tamaraw).
+- Why: the user asked for a higher-lr retry, and the range test alone should not settle the high side.
+- Queue: anoa → markhor → quoll → bongo.
+- From markhor on, each epoch also logs:
+  - the val logit spread per label (mean / min / per label), which detects collapse to the label mean;
+  - the epoch's pre-clip gradient norms: median, p95, non-finite count, clip rate.
+- To be reported side by side with anoa (2.3e-4) and tamaraw (1e-3, partial).
+
+**anoa early-epoch diagnosis (coordinator check at epoch 4–5, from existing logs): a slow start, not a collapse or
+a stall.**
+- Epochs 1–4: val 0.530 → 0.482, val probability std ≈ 0.0000, so every study got the same prediction. Head
+  gradient 0.18–0.28 (healthy); adapter/stem gradient ~1e-4; update/weight trunk 7e-5 → 2.6e-4, head 3e-5 → 9e-5.
+  Loss fell steadily 0.532 → 0.497.
+- Epoch-1 checkpoint: per-label val logit std 0.001–0.27 (mean 0.12); mean predicted probability already moving
+  from 0.5 toward prevalence (mean |p − prevalence| 0.097). Only per-label offsets were being learned.
+- Epoch 5: breakout. Val **0.6691**, probability std 0.0265, adapter/stem gradient 3–4e-4, trunk update/weight
+  2.1e-3.
+- Mechanism: the zero-initialised output layer passes gradient upstream only in proportion to its own weights,
+  which grow ∝ lr, so the dead phase lasts ∝ 1/lr.
+- tamaraw (1e-3) showed the same phase and broke out at epoch 3, at cumulative lr 0.082. anoa broke out at epoch 5,
+  cumulative lr 0.063. The two match on cumulative lr: at ~0.035–0.037, tamaraw (ep2) had 0.563 and anoa (ep4)
+  0.482, both with spread 0.
+- Verdict: healthy slow start, let it run. Remedies for later arms, not applied to anoa:
+  - head lr ×10 (already in bongo);
+  - small nonzero head init (std ~1e-3), a candidate separate arm.
+- **Queue reordered 18:05 (coordinator): anoa → quoll → markhor → bongo.** anoa tracks tamaraw at 4× lower lr
+  (ep7 0.7183 vs 0.7176, ep8 0.7198 vs 0.7207), so lr is not what sets the ~0.72 plateau. quoll now runs first; it
+  locates the ceiling (3D network vs token/readout pipeline).
+- **anoa leaves the plateau after ep14:** 0.7289 @ep14 (tamaraw was stopped at 0.7394 @ep14), then 0.7427 @ep16,
+  0.7684 @ep20, 0.7875 @ep25, **0.8024 @ep32** (hard 0.6364), still rising. So "a 4× lr change did not move the
+  plateau" held only up to ep14. The stopped tamaraw run is confounded beyond that point.
+- **tamaraw 1e-3: full rerun, not resume.** The trainer has no mid-fold resume, and `best.pt` stores no
+  optimizer / scheduler / scaler / RNG state. The partial run was moved to `models/tamaraw-partial-ep14/` and
+  re-registered (LEADERBOARD row renamed). The rerun goes to `models/tamaraw`: same config and seed, not
+  bit-identical (head in its own AdamW group at ×1; cuDNN nondeterminism).
+- Queue: anoa → quoll → markhor → tamaraw → bongo.
+
+**`anoa` fold 0 — FINISHED (60 epochs, `models/anoa`, campaign `lift3d`): best 0.8169 @ep55.**
+
+Config: tamaraw with ONLY OneCycle max_lr 2.3e-4 (the LR-range-test value). Everything else as tamaraw: PCA-128
+tokens, 32³ @ 4.5 mm grid, 3D CNN, top-16 of 512 @8³, batch 16, wd 0.02, slot drop 0.15, token drop 0.1, full
+jitter, patience 10, seed 2026, LLM v2 labels + gold.
+
+| metric | value |
+|---|---|
+| best val (fold 0 holdout) | **0.8169 @ep55** |
+| last val | 0.8167 @ep60 |
+| train, clean pass with the best checkpoint | 0.8852 |
+| train, in-epoch at the best epoch | 0.8709 |
+| hard / typical | **0.6545 / 0.8297** |
+| wall time | 5,918 s (~99 s/epoch), 4.4 GB |
+
+- **Curve:**
+  - epochs 1–4: dead start from the zero-init head (spread 0);
+  - epochs 5–14: plateau at 0.72–0.73, identical to tamaraw at 1e-3 (0.7289 vs 0.7394 at ep14);
+  - epochs 15–31: steady climb as OneCycle decays (0.7427 @16, 0.7684 @20, 0.7975 @30, 0.8003 @31);
+  - epochs 32–49: slow gains to 0.8161;
+  - epochs 50–60: flat (slope over the last 10 epochs +3e-5 / epoch).
+  - Best is not the last epoch and val did not decline, so the horizon was adequate: the run ended on a plateau,
+    not mid-climb.
+- **No collapse:** at the best checkpoint the mean per-label val logit std is 1.03 (min 0.645); mean |mean p −
+  prevalence| is 0.072.
+- **Vs `wmil-mlp-cv5` fold 0 (0.8649): −0.0480.** Behind on all 12 labels; worst MCL −0.086, Effusion −0.064,
+  Synovitis −0.064, Fracture −0.063.
+- **Vs `pangolin` (frozen DINOv2-B window-MIL, 0.8343): −0.0174.**
+  - Ahead on Lateral Meniscus +0.030, ACL +0.018, Medial Meniscus +0.003.
+  - Behind on Effusion −0.075, MCL −0.058, Synovitis −0.056, Contusion −0.029, Baker's −0.019.
+  - The 3D lift is competitive on the meniscus/ligament labels a frozen 2D head handles least well. It trails on
+    the diffuse labels (effusion, synovitis).
+- **Vs `tamaraw-partial-ep14` (lr 1e-3, stopped at ep14, 0.7394): +0.0775.** Confounded: the 1e-3 run never
+  reached the lr-decay phase where anoa's gain happened. The full 1e-3 rerun (`tamaraw`) is queued.
+- **GPU sharing:** binturong-f134 epochs 13–24 during anoa: 459–469 s (+22 to +25 %).
+- **Harness bug found and fixed:** the run crashed after `fold_done.json` in the summary path (`relative_to` on
+  the relative `--tokens` path), leaving no `scores_folds.json`.
+  - Fold results were unaffected.
+  - Fixed with `os.path.relpath`; anoa was finalized by a no-training re-invocation.
+  - `quoll` had already started with the old code and needs the same finalize step when it ends.
+- **Not a verdict:** single fold, a first formulation of a substantive change. Forensics (geometry shuffle, slot
+  drop, eval path) run on the best arm after the queue.
+
+**Policy (coordinator, 2026-09-13 19:5x): one-cycle arms run the full horizon; patience off; val-optimal checkpoint
+still shipped.**
+- Why: on a 60-epoch OneCycle, patience 10 stops arms at the plateau before the lr-decay gains (anoa gained
+  +0.08 over epochs 15–31). Different stop points would also confound the arms.
+- quoll (lr 8.9e-4) was stopped after epoch 21 and restarted with `--patience 60`. Its partial run is kept for
+  audit at `outputs/lift3d/quoll_patience10_partial{/,.log}` (not registered); best there was 0.7952 @ep21, and
+  0.79 was reached at ep15.
+- markhor, tamaraw (rerun) and bongo are also queued with `--patience 60`.
+- anoa ran the full 60 epochs under patience 10 because it never fired, so its horizon matches.
+
+**`quoll` fold 0 — FINISHED (60 epochs, patience off, `models/quoll`, campaign `lift3d`): best 0.8002 @ep44.**
+
+Config: the no-geometry control. Same frozen DINOv2-B PCA-128 tokens and slot presence as anoa; per-slot
+Linear(128→32) + slot embedding → per-token MLP(32→64→12) → per-series mean of the top-1.2 % token probabilities →
+max over slots. OneCycle max_lr 8.9e-4 (its own range test), batch 16, wd 0.02, slot drop 0.15, token drop 0.1,
+seed 2026, LLM v2 labels + gold. 27,852 params.
+
+| metric | value |
+|---|---|
+| best val | **0.8002 @ep44** |
+| last val | 0.7990 @ep60 (slope over the last 15 epochs −1e-5) |
+| train, clean pass with the best checkpoint | 0.8823 |
+| train, in-epoch at best | 0.8631 (train − val gap 0.063) |
+| hard / typical | **0.6307 / 0.8145** |
+| wall time | 4,546 s |
+
+- **Curve:** fast start (0.726 @5, 0.771 @10, 0.794 @15), near-flat from ep15, peak 0.8002 @44, gently declining
+  after.
+- Epochs 1–21 were bit-identical to the patience-10 partial, so the restart reproduced it exactly.
+- **Collapse check at best:** val logit std mean 0.939 (min 0.661); gradient norm median 0.27 / p95 0.44; clip
+  rate 0; no non-finite steps.
+
+**anoa (3D lift, 2.3e-4) vs quoll (no geometry, 8.9e-4), fold 0, same 881 studies:**
+
+| | anoa | quoll | Δ anoa − quoll |
+|---|---|---|---|
+| macro AUC | 0.8169 | 0.8002 | **+0.0167** |
+| hard cohort | 0.6545 | 0.6307 | **+0.0238** |
+| typical | 0.8297 | 0.8145 | +0.0152 |
+| clean train | 0.8852 | 0.8823 | +0.0029 |
+
+- **Promotion ladder:** +0.0167 is 3.8× the ~0.0044 one-fold same-seed noise and above the +0.004 bar →
+  **qualifies for fold 2. NOT launched (coordinator: report and stop).**
+- **Where geometry helps, per label:** ACL +0.052, Medial Meniscus +0.052, Lateral Meniscus +0.043, PF OA +0.038,
+  Medial OA +0.037, Lateral OA +0.031, Baker's +0.022.
+- **Where it hurts:** Effusion −0.050, Synovitis −0.025, MCL −0.006; flat on Contusion and Fracture.
+- **Reading:** the lift pays on structures defined by where they sit across planes (cruciate, menisci,
+  compartments). It costs on diffuse fluid findings, which the per-token max readout already captures from any
+  single plane.
+- **Per study:** mean rank-delta toward the truth +0.0073, median −0.0003, 49.8 % of studies helped. The gain is
+  label-concentrated and symmetric across studies; no study group carries it.
+  - Most helped: …8556099719, …5816463426, …8012829166.
+  - Worst hurt: …3525200849, …0270551224, …0293737650.
+  - None of the named studies is in the hard cohort.
+- **Decorrelation:** residual correlation with wmil-mlp-cv5 is 0.875 for anoa and 0.877 for quoll; Spearman of
+  predictions anoa ~ wmil 0.703. The lift does not buy a more decorrelated error structure against production.
+- **Ceiling diagnosis** (the question quoll was queued for):
+  - quoll landed at **0.8002**, between the two predicted outcomes (~0.83 → the 3D net is the bottleneck; ~0.73 →
+    the token pipeline is).
+  - Vs frozen `pangolin` (768-d window-MIL on the same frozen encoder, 0.8343): quoll **−0.0341**, behind on all
+    12 labels. So the PCA-128 token cache plus the per-token top-k readout cost ~0.03. That is consistent with
+    the S3 probe gap (768 → 128: −0.013 on a linear mean-token probe) plus readout differences.
+  - The 3D lift recovers about half of that (+0.0167 over quoll). Both the token pipeline and the 3D network sit
+    below pangolin.
+- **Next formulations** (none launched):
+  - `sifaka`: fine-tuned wmil tokens instead of frozen ones;
+  - a wider token cache (PCA-256, or 768-d on a slice subset);
+  - a quoll variant with pangolin's window readout, to split PCA loss from readout loss.
+- Queue continues: markhor (3e-3, started 21:13:33) → tamaraw (1e-3 rerun) → bongo.
+
+**`markhor` fold 0 — FINISHED (60 epochs, patience off, `models/markhor`, campaign `lift3d`): best 0.8417 @ep42.
+Best 3D arm so far.**
+
+Config: tamaraw with ONLY OneCycle max_lr **3e-3** (the user's higher-lr retry; pct_start 0.15, clip 5). Everything
+else as tamaraw/anoa: PCA-128 tokens, 32³ @ 4.5 mm grid, 3D CNN, top-16 of 512 @8³, batch 16, wd 0.02, slot drop
+0.15, token drop 0.1, full jitter, 4 workers, seed 2026, LLM v2 labels + gold. 3,748,396 params.
+
+| metric | value |
+|---|---|
+| best val | **0.8417 @ep42** |
+| last val | 0.8365 @ep60 (slope over the last 10 epochs −1.1e-4 / epoch: mild post-peak decline) |
+| train, clean pass with the best checkpoint | 0.9296 |
+| train, in-epoch at best | 0.9051 (train − val gap 0.063) |
+| hard / typical | **0.7001 / 0.8507** |
+| wall time | 6,808 s, median 114 s / epoch, of which **744 s paused** (see GPU sharing) |
+
+- **Curve:** 0.716 @5, 0.743 @10, 0.782 @15, 0.810 @20, 0.832 @30, **0.8417 @42**, 0.838 @50, 0.8365 @60.
+  - The ~0.72 plateau lasted only to ep10, versus ep14 for anoa.
+  - It climbed through the lr decay and peaked before the end of the schedule, so the horizon was adequate.
+- **Health at best:** val logit std mean 1.172 (min 0.709), no collapse; gradient norm median 0.108 / p95 0.169;
+  clip rate 0; 0 non-finite gradients; 0 skipped steps.
+
+| vs | overall | hard | notes |
+|---|---|---|---|
+| anoa (lr 2.3e-4) | **+0.0247** | **+0.0456** | per study: mean +0.0092, median +0.0130, 57.3 % helped |
+| quoll (no geometry, lr 8.9e-4) | +0.0415 | +0.0694 | per study: mean +0.0165, median +0.0187, 58.9 % helped; **lr-confounded, see below** |
+| `pangolin` (frozen 768-d window-MIL, 0.8343) | **+0.0074** | – | first lift3d arm above the frozen 2D reference |
+| `wmil-mlp-cv5` fold 0 (0.8649) | −0.0233 | – | |
+
+- **Per label vs pangolin:**
+  - Ahead: Fracture +0.034, PF OA +0.034, Lateral Meniscus +0.031, Medial Meniscus +0.030, ACL +0.020, Medial OA
+    +0.016, Lateral OA +0.008.
+  - Behind: Baker's −0.026, Synovitis −0.025, Effusion −0.019, MCL −0.010, Contusion −0.005.
+- **Per label vs anoa:** up on 10 of 12. Largest: Effusion +0.056, MCL +0.048, Fracture +0.042, PF OA +0.039,
+  Synovitis +0.031. Baker's −0.008 is the only clear loss. The higher lr recovered much of anoa's deficit on the
+  diffuse labels.
+- **Per study:**
+  - vs anoa: the gain is broad, not a few studies.
+    - Most helped: …9830673843 (hard cohort), …6907169581, …2753922967.
+    - Worst hurt: …0941789021, …3295694739, …4283666904.
+  - vs quoll:
+    - Most helped: …9816364091, …2477328450, …2821643665.
+    - Worst hurt: …4765204905, …6948913437, …5035013133.
+- **Decorrelation:** residual correlation with wmil-mlp-cv5 is 0.880 (anoa 0.875, quoll 0.877); Spearman of
+  predictions markhor ~ wmil 0.711. More accurate, not more decorrelated.
+- **GPU sharing (coordinator pre-approval):**
+  - binturong-f134 fold 3 epochs 9 / 10 ran 476 / 471 s with markhor on the card.
+  - `scripts/lift3d_gpu_guard.py` then applied an external **SIGSTOP / SIGCONT duty cycle of 8 s paused per 60 s**
+    to markhor's main process from 21:33:33 (≈ep12) to the end.
+  - Totals: 93 cycles, **744 s paused** of 6,808 s wall. markhor's epochs went from 97–104 s to 105–120 s.
+  - binturong epochs under the cycle: 452–469 s (all ≤ 470); no escalation to 15/60 was needed.
+  - Pausing does not change the optimisation, but markhor's reported wall time includes the pauses.
+- **CORRECTION to the LR-range reading.** The range test's suggestion (anoa's 2.3e-4) is beaten by +0.0247 at
+  3e-3, which the sweep had labelled past the instability onset.
+  - Lesson: a 400-step sweep on this architecture under-picks max_lr; treat it as a floor and settle the high
+    side with a direct run.
+  - Consequence for the control: quoll's range-tested 8.9e-4 may also be too low, so markhor − quoll (+0.0415) is
+    lr-confounded. A quoll run at a higher max_lr is needed before quoting a geometry value at the best lr.
+    anoa − quoll (+0.0167, both range-tested) remains the cleaner, smaller estimate.
+- **Consequence for fold 2:** by the fold-2 waiter's rule (≥ anoa + 0.004), the 3D fold-2 run is **`markhor-f2` at
+  3e-3**, unless the running tamaraw rerun (1e-3) ends above 0.8417.
+- **Not a verdict:** single fold; fold 2 is queued. Forensics (geometry shuffle, slot drop, eval path) run on the
+  best arm once the queue completes.
+
+**`pudu` queued (coordinator, 2026-09-13 23:3x): quoll with ONLY OneCycle max_lr 3e-3.**
+- Why: markhor showed the range test under-picks max_lr, so the no-geometry control must be tuned the same way
+  before any geometry value is quoted.
+- Everything else as quoll: fold 0, 60 epochs, patience off, seed 2026, same GPU rules.
+- Queue (single waiter `outputs/lift3d/queue_after_tamaraw.sh`, replacing the three chained waiters):
+  tamaraw rerun (running) → **pudu** → bongo → fold-2 pair → margay.
+- **Fold-2 lr rules, decided at launch and logged in `outputs/lift3d/arm_queue.log`:**
+  - 3D arm: markhor (3e-3) unless tamaraw (1e-3) beats 0.8417; anoa only if neither clears anoa + 0.004.
+  - quoll-f2: whichever of quoll (8.9e-4) / pudu (3e-3) scored higher on fold 0, any margin.
+- **Once pudu finishes, report:** geometry value = best 3D arm − best quoll-family arm on fold 0 (overall / hard /
+  per-study median / per label), next to anoa − quoll (+0.0167).
+- **GPU guard scope widened:** `scripts/lift3d_gpu_guard.py --match` now covers every lift3d / margay trainer (was 3D
+  arms only), so pudu, quoll-f2 and margay get the same duty-cycle rule. Restarted while idle (tamaraw at 0/60).
+- **Memory:** lesson saved as `lr-range-test-underpicks.md`.
+
+**`zorilla` queued (coordinator, 2026-09-13 23:2x): margay with ONLY max_lr = max(3e-3, 3 × margay's range-test lr).**
+- Why: margay's lr comes from the same kind of range test that under-picked max_lr for the lift3d nets.
+- Fold 0, 60 epochs, patience off, same GPU guard; probes after.
+- Queued by `outputs/lift3d/queue_zorilla.sh`, a second waiter behind the main queue (whose last step is margay fold
+  0 + probes). The running main queue script was not edited.
+- The lr is computed at launch and logged to `arm_queue.log`; zorilla is skipped with a logged reason if margay's
+  range-test analysis does not exist.
+- margay's PCA-loss vs readout-loss reading uses the better of margay / zorilla, and both are reported.
+
+**`bongo` redefined before it ran (coordinator, 2026-09-13 23:4x).**
+- Old definition: anoa + 16³ readout + halved regularisation + head lr ×10, at anoa's 2.3e-4. markhor showed that
+  base lr is too low, so bongo would have measured changes against a mistuned baseline.
+- **New definition:** markhor + 16³ readout (stage2 + upsampled stage3, top-128 of 4,096, the same 3.1 % volume as
+  top-16 of 512) + halved regularisation (token drop 0.05, slot drop 0.075, grid jitter ×0.5).
+  - OneCycle max_lr 3e-3, pct_start 0.15, **head lr ×1**. The ×10 head group was a fix for slow head updates at
+    low lr and would put the head at 3e-2.
+  - Everything else as markhor: PCA-128, batch 16, wd 0.02, 4 workers, 60 epochs, patience off, seed 2026.
+  - **Control: markhor (0.8417).**
+  - A two-change probe, split only if it helps.
+  - The name is unchanged because the arm had not run.
+- lr rule: follows the 3D lr decision (markhor's 3e-3 unless the tamaraw rerun beats 0.8417 → 1e-3), computed after
+  pudu and logged in `arm_queue.log`.
+- Queue waiters replaced (the running script held the old bongo args): `queue_after_tamaraw_v2.sh`, with
+  `queue_zorilla.sh` re-chained on its PID.
+- GPU sharing: binturong-f134 epoch 13 = 469 s (+25.1 %) with anoa running. The contention is GPU compute
+  (binturong 55–96 %, anoa 13–40 % in pmon), not CPU (load 2.7 / 32 cores), so renice / taskset cannot reduce it.
+
+**`tamaraw` fold 0 (lr-1e-3 rerun): FINISHED 2026-09-14 00:58.** 60 epochs, patience off, `models/tamaraw`, campaign `lift3d`.
+- **Result:** best **0.8074 @ep52** (last 0.8068, slope over the last 10 epochs ≈ 0). Hard 0.6387, typical 0.8225,
+  clean train at the best checkpoint 0.8889. Wall time 6,653 s.
+- **Config:** identical to `tamaraw-partial-ep14`: PCA-128 tokens, 32³ grid, top-16/512, OneCycle max_lr 1e-3,
+  pct_start 0.15, head lr ×10, wd 0.02, clip 5, batch 16, slot drop 0.15, token drop 0.1, jitter ×1, 4 workers,
+  seed 2026. Only patience changed (60).
+- **Reproducibility:** val and train AUC over epochs 1–14 match the stopped partial exactly (max |Δ| = 0.0), so the
+  partial and this run are the same trajectory.
+- **Curve:** 0.7136 @ep5, 0.7217 @ep10, 0.7394 @ep14, 0.7544 @ep20, 0.7843 @ep30, 0.8000 @ep40, 0.8074 @ep52.
+  - This is the same slow shape as anoa: a plateau around 0.72, then a climb during the lr decay.
+  - At the best epoch: val logit std mean 1.05 (min 0.63, not collapsed), grad-norm median 0.24 (p95 0.37),
+    clip rate 0, no non-finite gradients, no skipped steps.
+- **Fold-0 lr sweep for the 3D arm (one seed each):** 2.3e-4 → 0.8169 (anoa), **1e-3 → 0.8074**, 3e-3 → 0.8417
+  (markhor). The ordering is **not monotonic**.
+  - tamaraw − anoa = −0.0095. That is about 2× the ~0.0044 one-fold noise measured on wmil, and that noise estimate
+    comes from a different model family.
+  - A one-seed sweep cannot tell whether the dip is real or seed variance. A second seed at 1e-3 would settle it.
+  - The conclusion that matters is unaffected: 3e-3 is best by ≥ +0.025 over both lower lrs.
+- **Per label vs markhor:** tamaraw is lower on all 12 labels.
+  - Largest gaps: MCL −0.110 (0.6883), Fracture −0.065, Lateral OA −0.038, Effusion −0.035, Lateral Meniscus −0.034,
+    Medial OA −0.034.
+  - Smallest gaps: ACL −0.008, Baker's −0.012.
+  - vs anoa it is mixed: better on PF OA +0.021, Effusion +0.020, Synovitis +0.016; worse on MCL −0.061 and Lateral
+    Meniscus −0.033.
+- **3D lr decision:** unchanged, because tamaraw (0.8074) < markhor (0.8417).
+  - bongo runs at 3e-3 against the markhor control.
+  - The 3D fold-2 arm is `markhor-f2`.
+  - `queue_after_tamaraw_v2.sh` logs the decision after pudu.
+- **GPU sharing:** binturong-f134 fold-3 epochs 24–26 took 469 / 468 / **473 s** with tamaraw unthrottled.
+  - The guard applied the 8 s/60 s duty cycle at 23:35:53, during tamaraw epoch 17.
+  - After that, binturong epochs ran 440–448 s (fold 3 epochs 27–32, fold 4 epochs 2–5).
+  - tamaraw was paused for 656 s in total over 82 cycles. Its epochs went from 99.6 s (ep1–15) to 112.9 s (ep16–60).
+  - The guard reset to off when tamaraw exited, and pudu starts unthrottled.
+- **Queue:** pudu started at 00:59:02 (`--arm quoll --lr 3e-3`).
+
+**`pudu` fold 0: FINISHED 2026-09-14 02:14.** 60 epochs, patience off, `models/pudu`, campaign `lift3d`.
+- **Config:** quoll with ONLY OneCycle max_lr 3e-3 (quoll 8.9e-4). Otherwise the same: PCA-128 tokens, per-slot
+  adapter + per-token MLP, top-1.2 % per series → max over slots, pct_start 0.15, wd 0.02, clip 5, batch 16, 4 workers,
+  seed 2026. It is the geometry control tuned the same way as markhor.
+- **Result:** best **0.8082 @ep22**, last 0.8052. Hard 0.6602, typical 0.8190, clean train at the best checkpoint
+  0.8731. Wall time 4,528 s (74.5 s per epoch).
+- **Curve:** 0.6426 @ep1, 0.7613 @ep5, 0.7939 @ep10, 0.8032 @ep20, **0.8082 @ep22**, then flat: 0.8028 @ep25,
+  0.8022 @ep30, 0.8057 @ep40, 0.8052 @ep60.
+  - In-epoch train kept rising (0.843 @ep22 → 0.900 @ep60). Validation loss was lowest at ep22 (0.442) and was
+    0.444 at ep60.
+  - This is mild overfitting on a plateau, not a collapse.
+  - The ep22 best sits about +0.003 above its neighbours, so part of it may be selection luck on this fold.
+    markhor's best was selected the same way.
+- **Trained properly:** at the best epoch, val logit std mean 0.95 (min 0.64); grad-norm median 0.18 (p95 0.29);
+  clip rate 0.
+  - 3 non-finite gradient steps over 60 epochs, handled by the AMP GradScaler skip.
+- **lr effect on the control: pudu − quoll = +0.0080** (hard +0.0296, typical +0.0046, per-study median +0.0032).
+  - That is small next to the 3D net's lr gain (markhor − anoa = +0.0247).
+  - So the higher lr mostly helps the geometry model, not the token readout.
+- **Geometry value at matched lr (both arms at 3e-3): markhor − pudu.**
+  `outputs/lift3d/fold0_compare_markhor_vs_pudu.json`
+
+  | comparison | overall | hard | typical | per-study median (mean, % helped) | resid. corr with wmil (3D / control) |
+  |---|---|---|---|---|---|
+  | **markhor − pudu** (3e-3 vs 3e-3) | **+0.0334** | **+0.0398** | +0.0316 | **+0.0097** (+0.0127, 55.6 %) | 0.880 / 0.878 |
+  | anoa − quoll (range-test lrs) | +0.0167 | +0.0238 | +0.0152 | −0.0003 (+0.0073, 49.8 %) | 0.875 / 0.877 |
+  | markhor − quoll (lr-confounded) | +0.0415 | +0.0694 | +0.0362 | +0.0187 (+0.0165, 58.9 %) | 0.880 / 0.877 |
+
+  - **Per label, markhor − pudu:** ACL +0.058, MCL +0.025, Medial Meniscus +0.073, Lateral Meniscus +0.042,
+    Medial OA +0.047, Lateral OA +0.020, PF OA +0.060, Effusion −0.001, Synovitis +0.015, Baker's −0.006,
+    Contusion +0.008, Fracture +0.062.
+  - Compared with anoa − quoll: Effusion (−0.050) and Synovitis (−0.025) are no longer losses, and MCL (−0.006 → +0.025)
+    and Fracture (+0.003 → +0.062) now gain.
+  - Structural labels (cruciate, menisci, compartments) gain at both lrs.
+- **Reading:**
+  - At matched lr the lift adds +0.0334 on fold 0, 7.6× the ~0.0044 one-fold noise, and the gain is no longer
+    carried by a minority of studies (per-study median positive, 56 % helped).
+  - It does not make the model's errors more different from wmil: residual correlation 0.880 vs 0.878.
+  - Caveats:
+    - One fold and one seed.
+    - 3e-3 is not proven optimal for either arm.
+    - Both bests are val-selected on the same fold.
+- **Fold-2 decision** (logged 02:14:50): 3D arm `markhor-f2` at 3e-3; `quoll-f2` at **3e-3**, because pudu 0.8082 >
+  quoll 0.8002. `quoll-f2` therefore has pudu's config; the name was kept as the coordinator specified.
+- **GPU sharing:** binturong-f134 fold-4 epochs 7–16 took 415–419 s with pudu running, so the duty cycle stayed off.
+  bongo started at 02:14:50 (lr 3e-3, head ×1, init loss 0.5039 = p=0.5 expectation).
+
+**`bongo` fold 0: FINISHED 2026-09-14 03:52.** 60 epochs, patience off, `models/bongo`, campaign `lift3d`, control `markhor`.
+- **Config diff vs markhor (two changes):**
+  - 16³ readout: stage2 features plus upsampled stage3, top-128 of 4,096 voxels, the same 3.1 % volume as top-16/512.
+    Params 3,760,588 vs 3,748,396.
+  - Halved regularisation: token drop 0.05 (0.1), slot drop 0.075 (0.15), grid jitter ×0.5.
+  - Everything else identical: PCA-128 tokens, OneCycle max_lr 3e-3, pct_start 0.15, head lr ×1, wd 0.02, clip 5,
+    batch 16, 4 workers, seed 2026.
+- **Result:** best **0.8400 @ep34**, last 0.8206. Hard 0.6735, typical 0.8519, clean train at the best checkpoint
+  0.9218. Wall time 5,826 s (96.1 s per epoch).
+  - The GPU duty cycle was never applied. binturong finished at 03:45 and the guard exited.
+- **vs markhor** (`outputs/lift3d/fold0_compare_bongo_vs_markhor.json`):
+
+  | | overall | hard | typical | per-study median (mean, % helped) | resid. corr with wmil |
+  |---|---|---|---|---|---|
+  | bongo − markhor | **−0.0016** | **−0.0266** | +0.0012 | +0.0008 (−0.0005, 50.9 %) | 0.883 vs 0.880 |
+
+  - Per label: ACL +0.013, MCL −0.004, Medial Meniscus −0.013, Lateral Meniscus +0.010, Medial OA −0.016,
+    Lateral OA −0.010, PF OA −0.016, Effusion +0.004, Synovitis +0.008, Baker's +0.024, Contusion +0.006,
+    Fracture −0.025.
+  - The largest per-study deltas are symmetric (+0.275 … −0.232) and none of the top 5 in either direction is in
+    the hard cohort.
+- **Curve (bongo / markhor val):**
+
+  | epoch | 5 | 10 | 15 | 20 | 25 | 30 | 34 | 40 | 42 | 50 | 60 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | bongo | 0.7191 | 0.7699 | 0.7977 | 0.8213 | 0.8321 | 0.8314 | **0.8400** | 0.8306 | 0.8300 | 0.8235 | 0.8206 |
+  | markhor | 0.7160 | 0.7434 | 0.7822 | 0.8095 | 0.8243 | 0.8320 | 0.8395 | 0.8396 | **0.8417** | 0.8378 | 0.8365 |
+
+  - bongo learns faster (+0.027 @ep10), peaks earlier and decays 0.019 by ep60; markhor decays 0.005.
+  - In-epoch train is higher throughout (0.959 vs 0.933 @ep60).
+  - Minimum validation loss is the same (0.4237 @ep34 vs 0.4235 @ep39), but bongo's rises faster afterwards
+    (0.4358 vs 0.4286 @ep60).
+  - Mean val over ep30–60: 0.8272 vs 0.8375. Epochs ≥ 0.835: 5 vs 29. Mean of the top-5 epochs: 0.8372 vs 0.8403.
+  - So bongo's best is a narrower peak, and the val-optimal checkpoint hides a less stable model.
+- **Trained properly (nn-forensics):**
+  - Init loss equals the p=0.5 expectation.
+  - At the best epoch: val logit std 1.15 (min 0.68), close to markhor's 1.17 / 0.71. grad-norm median 0.11
+    (p95 0.17), identical to markhor. Clip rate 0. 2 non-finite steps, the same as markhor.
+  - It is not collapsed and not undertrained. It fits faster and overfits sooner.
+- **Reading:** no gain on fold 0 (−0.0016 overall, inside the ~0.0044 noise), and the hard cohort is worse (−0.027).
+  - The earlier peak and faster decay match what halving the regularisation should do. The readout change cannot
+    be separated from it in this run.
+  - Per the plan, the two changes are not split, because the probe did not help.
+  - The next formulation to try, if the coordinator wants the readout question answered, is the 16³ readout alone
+    at markhor's full regularisation. It is not queued.
+- **Queue:** `markhor-f2` started at 03:52:17 (fold 2, lr 3e-3, init loss 0.4990 = p=0.5 expectation).
+
+**`kagu` launched (coordinator, 2026-09-14 03:5x): markhor with ONLY the 16³ readout.**
+- **Config diff vs markhor:** `--readout 16 --topk 128` only. Token drop 0.1, slot drop 0.15, jitter ×1, lr 3e-3,
+  head ×1, PCA-128, batch 16, 4 workers, fold 0, 60 epochs, patience 60, seed 2026. **Control: markhor (0.8417).**
+- **Why:** bongo (−0.0016, hard −0.027) combined this readout with halved regularisation, and its early peak and decay
+  point at the regularisation. The finer readout has its own mechanism (small structures such as menisci and
+  ligaments cover a few 4.5 mm voxels), so the question is split rather than left open.
+- **Parallel run:** launched 03:56:51, in parallel with markhor-f2, by `outputs/lift3d/launch_kagu.sh` (waits for 3
+  markhor-f2 epochs, requires card < 20 GB).
+  - Coordinator limits: ≤ 30.5 GB total, markhor-f2 slowdown ≤ ~40 %, otherwise run kagu after quoll-f2.
+  - markhor-f2 epoch times: 79 / 79 / 79 s alone → 94 / 108 s during kagu's start-up (verify_fusion_package.py from
+    another lane was also using ~12 cores) → 81 / 67 s.
+  - kagu: 111 / 100 / 67 / 67 s per epoch. Card 11.2 GB, GPU utilisation 48 %.
+  - Kept in parallel.
+- **Deviation: kagu runs at nice 15, not 10.**
+  - Cause: the launcher shell inherited nice 5 from the tool's background shell, and `nice -n 10` adds to it.
+  - `renice -n 10` was denied, because a non-root user cannot lower niceness.
+  - Left as is: nice 15 only makes kagu yield CPU to markhor-f2, and it does not change results, since scheduling
+    does not enter the seeded computation.
+  - ps check at 04:03: markhor-f2 PID 1770318 at NI 10, kagu PID 1774001 at NI 15, 4 DataLoader workers each.
+
+**`markhor-f2` (fold 2): FINISHED 2026-09-14 05:02.** 60 epochs, patience off, `models/markhor-f2`, campaign `lift3d`.
+- **Config:** identical to markhor (PCA-128, 32³ grid, top-16/512, OneCycle max_lr 3e-3, pct_start 0.15, head ×1,
+  wd 0.02, clip 5, batch 16, slot drop 0.15, token drop 0.1, jitter ×1, seed 2026), on frozen fold 2 (train 3,470 /
+  val 937). Wall time 4,198 s (69.1 s per epoch). No duty cycle; it ran in parallel with kagu from ep3.
+- **Result:** best **0.8250 @ep55**, last 0.8248 (slope over the last 10 epochs ≈ 0). Hard 0.5990 (86 studies),
+  typical 0.8397, clean train at the best checkpoint 0.8689.
+- **Against references on the same 937 studies (overall / hard / typical):**
+
+  | run | fold 2 | fold 0 | fold 2 − fold 0 |
+  |---|---|---|---|
+  | **markhor(-f2)** | **0.8250 / 0.5990 / 0.8397** | 0.8417 / 0.7001 / 0.8507 | **−0.0167** |
+  | `wmil-mlp-cv5` | 0.8747 / 0.6865 / 0.8881 | 0.8649 / 0.7394 / 0.8747 | +0.0098 |
+  | `v2-dinobase-frozen6` | 0.8697 / 0.6883 / 0.8818 | 0.8505 / 0.6937 / 0.8637 | +0.0192 |
+
+  - The gap to wmil doubles from fold 0 to fold 2: −0.0233 → **−0.0497**. The hard gap goes −0.039 → −0.088.
+  - Fold-0/2 mean: markhor 0.8334 vs wmil 0.8698.
+  - Per label, fold 2 vs wmil, all negative: ACL −0.073, MCL −0.066, Medial Meniscus −0.071, Lateral Meniscus −0.031,
+    Medial OA −0.034, Lateral OA −0.024, PF OA −0.026, Effusion −0.043, Synovitis −0.035, **Baker's −0.156**
+    (0.7661; 225 positives, so not a small-count artefact; fold 0 was 0.8539), Contusion −0.031, Fracture −0.009.
+  - Error correlation with wmil (pooled residuals): 0.902 on fold 2 vs 0.883 on fold 0.
+- **Training dynamics vs fold 0 (same recipe and seed):**
+
+  | epoch | 3 | 5 | 10 | 14 | 20 | 30 | 40 | 55 |
+  |---|---|---|---|---|---|---|---|---|
+  | fold 2 val | 0.7438 | 0.7508 | 0.7578 | 0.7618 | 0.7977 | 0.8091 | 0.8191 | **0.8250** |
+  | fold 0 val | 0.7123 | 0.7160 | 0.7434 | 0.7738 | 0.8095 | 0.8320 | 0.8396 | 0.8371 |
+
+  - Fold 2 left the start faster (0.744 @ep3) and then **stalled at 0.75–0.76 through ep14**, while fold 0 climbed
+    steadily from ep8.
+  - Over that window the head grad norm was ~30 % lower (0.058 vs 0.088 @ep10) and stage3 grads 2–4× lower.
+    Grads caught up only by ep40, when the lr had decayed to 1e-3.
+  - It ended underfit relative to fold 0:
+    - in-epoch train 0.855 vs 0.933 @ep60; final train loss 0.405 vs 0.360;
+    - val loss lowest at ep53 (0.4228) and flat to ep60;
+    - best epoch late (55); 16 epochs within 0.003 of the best.
+  - Not collapsed and not broken: logit std 1.03 (min 0.67), clip 0, 2 non-finite steps, init loss = the p=0.5
+    expectation.
+  - This plateau-then-late-climb shape is the one seen at lower lrs (anoa, tamaraw). Together with the non-monotone
+    lr sweep, it suggests the 3D trainer's escape from the early plateau varies from run to run.
+  - That is a hypothesis. A second seed on fold 2, or a longer horizon / higher lr on fold 2, would test it.
+- **Reading:**
+  - The fold-0 lead over frozen pangolin (+0.0074) does not come with a fold-2 score anywhere near the 2D systems.
+  - The fold-2 **geometry value** (markhor-f2 − quoll-f2) is the actual confirmation question and waits for quoll-f2
+    (running, lr 3e-3 = pudu's config).
+  - One seed per fold; not a verdict.
+- **Queue:** quoll-f2 started at 05:02:42 (init loss 0.4990 = expectation). kagu at ep57/60.
+
+**`kagu` fold 0: FINISHED 2026-09-14 05:06.** 60 epochs, patience off, `models/kagu`, campaign `lift3d`, control `markhor`.
+- **Config:** markhor + `--readout 16 --topk 128` only. Token drop 0.1, slot drop 0.15, jitter ×1, lr 3e-3, head ×1,
+  seed 2026.
+  - Params 3,760,588 vs 3,748,396.
+  - Wall time 4,155 s (68.3 s per epoch), in parallel with markhor-f2 and quoll-f2, at nice 15 (see the launch entry).
+- **Result:** best **0.8429 @ep43**, last 0.8370. Hard 0.7076, typical 0.8528, clean train at the best checkpoint
+  0.9275.
+- **vs markhor** (`outputs/lift3d/fold0_compare_kagu_vs_markhor.json`):
+
+  | | overall | hard | typical | per-study median (mean, % helped) | resid. corr with wmil |
+  |---|---|---|---|---|---|
+  | kagu − markhor | **+0.0012** | +0.0075 | +0.0021 | +0.0026 (+0.0011, 51.6 %) | 0.884 vs 0.880 |
+  | bongo − markhor (for reference) | −0.0016 | −0.0266 | +0.0012 | +0.0008 (−0.0005, 50.9 %) | 0.883 vs 0.880 |
+
+  - Per label, kagu − markhor: ACL −0.003, MCL +0.013, Medial Meniscus −0.005, Lateral Meniscus +0.011,
+    Medial OA −0.009, Lateral OA −0.010, PF OA −0.006, Effusion +0.017, Synovitis +0.020, **Baker's +0.027**,
+    Contusion +0.006, **Fracture −0.044**.
+  - Baker's +0.024 / Fracture −0.025 also appeared in bongo, so that pattern belongs to the readout change.
+  - bongo's hard-cohort loss is absent here (+0.0075), which attributes it to the halved regularisation.
+  - The largest per-study deltas are symmetric (+0.283 … −0.231) and none of them is in the hard cohort.
+- **Curve (kagu / markhor val):** 0.7176/0.7160 @ep5, 0.7589/0.7434 @ep10, 0.8106/0.8095 @ep20, 0.8393/0.8320 @ep30,
+  0.8396/0.8396 @ep40, **0.8429**/0.8377 @ep43, 0.8389/0.8378 @ep50, 0.8370/0.8365 @ep60.
+  - Mean val ep30–60: 0.8389 vs 0.8375. Top-5 epoch mean: 0.8418 vs 0.8403. Epochs ≥ 0.835: 33 vs 29.
+  - Validation loss is lowest at ep30 (0.4227), 0.4267 at ep60.
+  - Train is the same as markhor (0.904 vs 0.908 @ep43, 0.930 vs 0.933 @ep60), so the finer readout does not add
+    overfitting capacity at full regularisation.
+- **Trained properly:** logit std at the best epoch 1.17 (min 0.76), grad-norm median 0.12, clip 0, 2 non-finite
+  steps (same as markhor), init loss = expectation.
+- **Reading:** the 16³ readout alone is neutral to slightly positive on fold 0.
+  - +0.0012 overall is inside the ~0.0044 one-fold noise and below the +0.004 bar. It is consistently positive on
+    hard, typical, per-study median and plateau mean.
+  - The effect is not where the small-structure mechanism predicted: menisci and cruciates are flat.
+  - The gains are on fluid / posterior labels (Baker's, Synovitis, Effusion). Fracture is consistently worse in both
+    16³ runs, a plausible dilution of focal bone signal when top-128 averages more voxels.
+  - Next formulation, if the readout is pursued: keep 16³ but read out per label with a smaller k (e.g. top-32), or
+    use per-label k. That targets the Fracture loss without giving up the fluid-label gain. Not queued.
+
+**`markhor-f2-s2` launched (coordinator, 2026-09-14 05:0x): markhor-f2 on a second seed, 2027.**
+- **Config:** identical to markhor-f2 except `--seed 2027`. Fold 2, lr 3e-3, head ×1, top-16/512, token drop 0.1,
+  slot drop 0.15, jitter ×1, 60 epochs, patience off. Control: markhor-f2 (seed 2026).
+- **Why:** it tests whether the fold-2 dip (0.8250, stalled at 0.75–0.76 to ep14) is seed variance in escaping the
+  early plateau.
+  - An early escape reaching roughly markhor-f0's gap to production → seed variance. The next formulation is then a
+    warm-up/plateau fix (longer pct_start or head-lr warm-up).
+  - ≈ 0.825 again → the fold-2 gap is real.
+- **Logging added:** `scripts/train_lift3d_folds.py` computes the per-epoch median pre-clip gradient norm of every
+  module group (`gnorm_<group>_median`: adapter, stem, stage1, down1, stage2, down2, stage3, head) for the curve rows.
+  - These are medians of the per-step values already in the steps log; no effect on training or RNG.
+  - **Bug, fixed 05:1x:** the first edit computed the dict but did not put it into the curve row. py_compile and the
+    fragment test could not catch that, so **markhor-f2-s2's curve rows lack these fields.**
+  - The per-step `g__<group>` values are in its steps log, so the per-epoch medians are rebuilt exactly from there.
+    The same values are rebuilt for markhor-f2 (seed 2026) and markhor f0. No restart was needed.
+  - Runs started after the fix write the fields directly.
+- **Launch:** 05:07:54, in parallel with quoll-f2, by `outputs/lift3d/launch_markhor_f2_s2.sh` (waits for kagu's
+  exit and the logging flag, card < 20 GB).
+  - The launcher compensates the inherited nice 5, so the ps check shows trainer PID 1828972 at NI 10.
+- **Parallel policy (coordinator, 05:1x):** binturong is finished, so the 40 % slowdown rule no longer applies. It
+  was there to protect binturong.
+  - quoll-f2 ran 59–60 s per epoch with kagu and 41 s alone. The +46 % is accepted because two parallel runs finish
+    sooner than sequential ones.
+  - s2 moves only if quoll-f2 epochs exceed ~85 s or the card exceeds 30.5 GB. A watcher flags quoll-f2 epochs
+    > 85 s; the existing watcher covers GPU memory.
+
+**`quoll-f2` (fold 2): FINISHED 2026-09-14 06:02.** 60 epochs, patience off, `models/quoll-f2`, campaign `lift3d`.
+- **Config:** quoll arm at OneCycle max_lr **3e-3** (pudu's config; the queue picked 3e-3 because pudu 0.8082 >
+  quoll 0.8002). PCA-128 tokens, per-token MLP, top-1.2 % per series → max over slots, wd 0.02, clip 5, batch 16,
+  seed 2026, fold 2 (train 3,470 / val 937).
+  - Wall time 3,569 s. 58.8 s per epoch in parallel with kagu / markhor-f2-s2 (max 62 s, never near the 85 s
+    trigger; 41 s alone).
+- **Result:** best **0.8191 @ep31**, last 0.8144. Hard 0.6017, typical 0.8358, clean train at the best checkpoint
+  0.8887.
+  - +0.0109 over pudu on fold 0: the control scores higher on fold 2, as the 2D systems do (wmil +0.0098).
+  - −0.0556 vs `wmil-mlp-cv5` fold 2.
+- **Curve:** 0.6363 @ep1, 0.756 @ep5, 0.8055 @ep10, 0.8131 @ep15, 0.8172 @ep22, **0.8191 @ep31**, 0.8165 @ep40,
+  0.8144 @ep60.
+  - Mean val over ep30–60 is 0.8147. Validation loss is lowest at ep17 (0.4296), 0.4382 at ep60. Train 0.897 @ep60.
+  - Mild overfitting on a plateau, the same shape as pudu.
+  - Trained properly: logit std at the best epoch 1.02 (min 0.73), grad-norm median 0.19, clip 0, 4 non-finite steps
+    handled by the GradScaler.
+- **Fold-2 geometry value, first 3D seed** (`outputs/lift3d/fold2_compare_markhor-f2_vs_quoll-f2.json`):
+
+  | comparison | overall | hard | typical | per-study median (mean, % helped) | resid. corr with wmil (3D / control) |
+  |---|---|---|---|---|---|
+  | **markhor-f2 (seed 2026) − quoll-f2**, fold 2 | **+0.0059** | −0.0028 | +0.0039 | −0.0001 (+0.0027, 49.8 %) | 0.900 / 0.898 |
+  | markhor − pudu, fold 0 | +0.0334 | +0.0398 | +0.0316 | +0.0097 (+0.0127, 55.6 %) | 0.880 / 0.878 |
+
+  - Per label, fold 2: ACL +0.033, MCL +0.019, Medial Meniscus +0.006, Lateral Meniscus +0.057, Medial OA +0.015,
+    Lateral OA +0.025, PF OA +0.036, Effusion −0.028, Synovitis −0.013, **Baker's −0.105**, Contusion +0.028,
+    Fracture −0.002.
+  - Structural labels still gain on fold 2 (9 of 12 positive). Almost all of the overall shrinkage comes from Baker's,
+    where markhor-f2 is 0.766.
+- **Caveat that dominates the reading:** this 3D seed underfit fold 2 (plateau to ep14, train 0.855 @ep60).
+  - The second seed `markhor-f2-s2` (seed 2027, still running at ep50) left the plateau early: 0.8145 @ep14 vs
+    0.7618, 0.8350 @ep20 vs 0.7977, best so far **0.8499 @ep35**, 0.8415 @ep50.
+  - With s2's in-progress best, s2 − quoll-f2 would be about +0.031.
+  - Both 3D seeds will be reported side by side against quoll-f2 when s2 finishes. The control has one seed only, so
+    control seed variance is unmeasured.
+- **Queue:** the fold-2 queue is done. The margay pipeline started at 06:02:33.
+  - Parity was already PASS.
+  - The LR range test chose 1.41e-4 (median of 5 estimator settings; built-in rule 2.7e-4).
+  - margay training (fold 0, 60 epochs, patience off) started at 06:02:51, in parallel with s2.
+  - zorilla follows with max_lr = max(3e-3, 3 × 1.41e-4) = 3e-3.
+
+**margay crashed at epoch 8 (06:04:59), fixed and relaunched (2026-09-14 06:1x). Report bug, not a training bug.**
+- **What happened:** margay (fold 0, lr 1.41e-4) skipped one non-finite step in epoch 8 ("SKIPPED 1").
+  - `train_margay_folds.py` logs such a step with `"loss": null`.
+  - `write_report` → `src/lift3d/run_report.py` `verdict()` then ran `math.isfinite(r.get("loss", 0.0))` on it and
+    raised `TypeError: must be real number, not NoneType`.
+  - The lift3d trainer never logged a null loss, so earlier runs could not hit this.
+- **Second process:** the queue's next step, `--probe` on the partial checkpoint (not a training relaunch), crashed at
+  the same line at 06:05:31. The main queue then ended.
+- **Stopped:** the zorilla waiter (`queue_zorilla.sh`) was killed before it could start zorilla on the same bug.
+  `models/zorilla` was never created.
+  - Checked with ps: no margay or zorilla process left; markhor-f2-s2 untouched.
+  - Mistake while doing this: a `pkill -f` on the probe's command line also matched and killed my own shell. The
+    probe had already exited, so nothing else was hit.
+- **Fix:** `verdict()` counts a step as non-finite when its row has `"nonfinite": true`, or a `loss` key whose value is
+  None, non-numeric or not finite. Rows without a loss key are not counted.
+  - Other loss uses in `run_report.py` are the JS charts, which already skip null / non-finite values (`ema`,
+    `chart`).
+  - Tests:
+    - The report was rebuilt from a copy of the crashed run: RED "non-finite loss/predictions (1 events)", the same
+      rule the lift3d trainer's `skipped_steps` already triggers.
+    - Synthetic rows: None / "x" / nonfinite → RED; a finite loss or a missing key → GREEN.
+    - markhor, pudu and kagu keep their GREEN verdicts.
+  - No other lift3d run has null-loss step rows (scanned all `models/*/fold*_steps.jsonl`), so no earlier report
+    needed rebuilding.
+- **Partial run kept:** moved to `outputs/lift3d/margay_crash_ep8/` (`models_margay/` plus `margay.log` and
+  `margay_probe.log`). It reached best 0.7461 @ep8.
+- **Relaunch:** `outputs/lift3d/queue_margay_zorilla.sh` replaces the margay tail of `queue_after_tamaraw_v2.sh` and
+  `queue_zorilla.sh`.
+  - Order: parity check (PASS) → margay fold 0 at the same lr 1.41e-4, 60 epochs, patience 60 → probes → zorilla at
+    max(3e-3, 3 × 1.41e-4) = 3e-3 → probes.
+  - Each arm refuses to append to an existing run dir without `fold_done.json`. zorilla does not start if margay
+    fails.
+  - Absolute nice 10, in parallel with markhor-f2-s2.
+
+**`markhor-f2-s2` (fold 2, seed 2027): FINISHED 2026-09-14 06:12.** 60 epochs, patience off, `models/markhor-f2-s2`,
+campaign `lift3d`.
+- **Config:** identical to markhor-f2 except `--seed 2027`. Wall time 3,853 s, in parallel with quoll-f2 / margay.
+- **Result:** best **0.8522 @ep36**, last 0.8390. Hard 0.6568, typical 0.8662, clean train at the best checkpoint
+  0.9097. Mean val over ep30–60 is 0.8440 (seed 2026: 0.8203). Validation loss lowest at ep35 (0.4147).
+  - Trained properly: logit std 1.13 (min 0.74), clip 0, 3 non-finite gradient steps.
+- **Both fold-2 seeds side by side (same 937 studies):**
+
+  | run | overall | hard | typical | − quoll-f2 (overall / hard / typical) | per-study median (% helped) | − wmil f2 |
+  |---|---|---|---|---|---|---|
+  | markhor-f2 (seed 2026) | 0.8250 | 0.5990 | 0.8397 | +0.0059 / −0.0028 / +0.0039 | −0.0001 (49.8 %) | −0.0498 |
+  | **markhor-f2-s2 (seed 2027)** | **0.8522** | **0.6568** | **0.8662** | **+0.0331 / +0.0551 / +0.0303** | **+0.0140 (57.4 %)** | **−0.0225** |
+  | rank-average of both seeds | 0.8575 | 0.6381 | 0.8712 | +0.0384 / +0.0364 / +0.0354 | – | −0.0172 |
+  | quoll-f2 (control, seed 2026) | 0.8191 | 0.6017 | 0.8358 | – | – | −0.0556 |
+  | ref: markhor − pudu, fold 0 | – | – | – | +0.0334 / +0.0398 / +0.0316 | +0.0097 (55.6 %) | −0.0233 |
+
+  - s2 − quoll-f2 per label: ACL +0.043, MCL +0.063, Medial Meniscus +0.039, Lateral Meniscus +0.077, Medial OA +0.032,
+    Lateral OA +0.048, PF OA +0.044, Effusion +0.018, Synovitis +0.015, Baker's +0.019, Contusion +0.001,
+    Fracture −0.002.
+  - Baker's is 0.8895 with seed 2027 vs 0.7661 with seed 2026.
+  - Error correlation with wmil: 0.901 (control 0.898).
+- **Plateau dynamics** (per-epoch medians rebuilt from the steps logs,
+  `outputs/lift3d/fold2_seed_gradnorms_per_epoch.json`):
+
+  | epoch | 3 | 5 | 8 | 10 | 12 | 14 | 20 | 30 | 40 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | val s2 / s1 | .751/.744 | .755/.751 | .761/.755 | .773/.758 | **.798**/.758 | **.815**/.762 | .835/.798 | .849/.809 | .847/.819 |
+  | head grad s2 / s1 / f0 | .140/.140/.176 | .103/.106/.143 | .073/.067/.098 | .062/.058/.088 | .059/.051/.083 | .059/.045/.076 | .053/.040/.068 | .052/.042/.063 | .050/.048/.058 |
+  | stage3 grad s2 / s1 / f0 | .0057/.0035/.0043 | .0029/.0020/.0031 | .0023/.0015/.0023 | .0027/.0014/.0026 | **.0046**/.0014/.0036 | **.0052**/.0015/.0038 | .0068/.0021/.0047 | .0107/.0033/.0066 | .0156/.0061/.0100 |
+
+  - Both seeds sit at 0.75–0.76 through ep8.
+  - s2 escaped between ep10 and ep14. That coincides with its **deepest 3D stage starting to receive gradient**:
+    stage3 median 0.0027 → 0.0052, while seed 2026 stayed at 0.0014–0.0015 until ep14 and only rose from ep20.
+  - Head grads are similar in both seeds.
+  - Fold 0 (markhor, seed 2026) looks like s2: stage3 0.0026 → 0.0038 over ep10–14.
+- **Reading (the coordinator's decision rule):**
+  - s2 escaped early and sits at markhor-f0's distance from production (−0.0225 vs −0.0233). The fold-2 geometry value
+    reproduces (+0.0331 vs +0.0334 on fold 0).
+  - So the fold-2 dip was **seed variance in plateau escape, not a real fold-2 gap**.
+  - Mechanism, consistent with the gradients: early in OneCycle, the head and adapter can fit a per-token solution
+    that stalls around 0.75 AUC. Whether the 3D backbone engages before the lr decays is seed-dependent.
+  - Next formulation (not queued): a plateau fix that forces the backbone to engage. Options are a longer pct_start,
+    a head-lr warm-up (head frozen or lr ×0.1 for the first ~5 epochs), or deep supervision on stage3.
+  - The same stall can hit any seed-2026 promotion fold. A training-signal restart rule would catch it without
+    touching validation: stage3 grad median still ≤ ~0.002 at ep14, or train AUC < 0.78 at ep14.
+- **Seed ensembling:** between-seed prediction Spearman is only 0.727, and the rank-average adds +0.0053 over the
+  better seed (hard is worse than s2 alone). Multi-seed members are a real variance-reduction lever for this family.
+- **Per the user rule, the cv5 package uses seed 2026 on every fold.** Picking seed 2027 by its holdout would leak.
+  s2 stays a separate replicate, and a fold-2 seed average is reported as a side note once the cv5 sets exist.
+
+**5-fold promotion launched (user decision via coordinator, 2026-09-14 ~06:10): markhor and kagu, top GPU priority.**
+- **Jobs**, all seed 2026, 60 epochs, patience off, PCA-128, batch 16, 4 workers, lr 3e-3, head ×1, token drop 0.1,
+  slot drop 0.15, jitter ×1:
+  - `markhor-f1`, `markhor-f3`, `markhor-f4` (8³ top-16). Fold 0 = `markhor`, fold 2 = `markhor-f2`.
+  - `kagu-f1` … `kagu-f4` (`--readout 16 --topk 128`). Fold 0 = `kagu`.
+- **Queue:** `outputs/lift3d/queue_promote_cv5.sh` (PID 1879627), started 06:11:44.
+  - At most 3 trainers at once, markhor folds first, 90 s between launches.
+  - Waits while the card is above 24 GB.
+  - Skips jobs that are done and refuses to append to an existing run dir.
+  - Absolute nice 10.
+- **margay / zorilla:** margay keeps running.
+  - `queue_margay_zorilla.sh` was killed; its margay trainer, PID 1875427, continues.
+  - It is replaced by `outputs/lift3d/queue_zorilla_gated.sh` (PID 1880366): margay probes, then a throughput gate,
+    then zorilla.
+  - The gate compares promotion epoch times over the 10 min before margay exits with the first 2 epochs per run after
+    the probes. If running with margay was ≥ 10 % slower, zorilla waits for the promotion queue to exit.
+
+**Training-signal stall rule for the promotions (coordinator approval 2026-09-14 ~06:20); calibration and deployment.**
+- **Approved rule:** at epoch 14, stage3 grad-norm median ≤ 0.002 OR in-epoch train AUC < 0.78 → stop and restart the
+  fold with the next seed (2027, then 2028), at most 2 restarts per fold. Training signals only.
+- **Calibration on every finished 3D run at lr ≥ 2.3e-4, epoch 14.** Stage3 medians are rebuilt from the steps logs.
+  Best val is context only and was not used to set anything.
+
+  | run | stage3 median | train AUC | approved rule | stage3-only (markhor) | [context] best val |
+  |---|---|---|---|---|---|
+  | markhor f0 (seed 2026) | 0.0038 | **0.7741** | **FIRE** (train) | pass | 0.8417 |
+  | kagu f0 (seed 2026) | **0.0003** | 0.7834 | **FIRE** (stage3) | n/a (kagu) | 0.8429 |
+  | bongo f0 | **0.0004** | 0.7984 | **FIRE** (stage3) | n/a (16³) | 0.8400 |
+  | anoa f0 (lr 2.3e-4) | 0.0092 | **0.7356** | FIRE (train) | pass | 0.8169 |
+  | tamaraw f0 (lr 1e-3) | 0.0041 | **0.7451** | FIRE (train) | pass | 0.8074 |
+  | **markhor-f2 (seed 2026)** | **0.0015** | **0.7223** | **FIRE** | **FIRE** | 0.8250 |
+  | markhor-f2-s2 (seed 2027) | 0.0052 | 0.7822 | pass | pass | 0.8522 |
+
+  - **The coordinator's expectation that fold 0 would not fire is wrong for both arms.** markhor f0 fires on train AUC
+    (0.7741 < 0.78), kagu f0 fires on stage3 (0.0003).
+  - With the 16³ readout (stage2 + upsampled stage3), stage3's gradient norm is structurally ~10× smaller: 0.0003–0.0004
+    in both healthy 16³ runs. The stage3 criterion would fire on every kagu fold, and every kagu fold would go to
+    seed 2028.
+  - The train-AUC threshold sits inside the healthy range (0.774 / 0.782 at lr 3e-3).
+  - Among the markhor lr-3e-3 runs, **stage3 ≤ 0.002 alone** separates the stalled run (0.0015) from the healthy ones
+    (0.0038, 0.0052). That is one stalled example, so the calibration is thin.
+- **Deployed** as `scripts/lift3d_promote_supervisor.py` (PID 1886687, started 06:18:49). It replaces
+  `queue_promote_cv5.sh`, whose loop was stopped; trainers markhor-f1/f3/f4 were adopted without interruption.
+  - **Enforced ("calibrated"): markhor arm, stage3 ≤ 0.002.** This fires on a subset of the approved rule's triggers.
+  - For kagu, nothing is enforced.
+  - **The approved rule is evaluated and logged at every check** (`STALL-RULE ...` lines in `arm_queue.log`, state in
+    `outputs/lift3d/promote_state.json`).
+  - Touching `outputs/lift3d/stall_rule_mode_approved` makes the supervisor enforce the approved rule verbatim from
+    the next evaluation on.
+  - On an enforced trigger: kill the trainer tree, move the run to `outputs/lift3d/stalled/<name>/`, restart the fold
+    as `<arm>-f<k>-s2` (seed 2027) or `-s3` (seed 2028). Restarts take priority over pending jobs. Max 3 trainers,
+    90 s spacing, card ≤ 24 GB at launch.
+  - Self-test before deployment reproduced the table above and found the three running trainers. It did not kill or
+    launch anything.
+- **Fold 2 (post hoc, for transparency):** the rule fires on markhor-f2 seed 2026 under both versions and passes seed
+  2027. So the rule-applied markhor set uses `markhor-f2-s2` on fold 2.
+  - At merge, both OOFs will be reported: (a) rule-applied (package) and (b) seed 2026 on every fold.
+- **Fold 0 under the approved rule** would have restarted markhor and kagu fold 0. Under the enforced calibrated rule
+  both pass, so fold 0 stays seed 2026 in both packages.
+- **Not queued:** the plateau fix (warm-up / head-lr warm-up / stage3 deep supervision) and 2-seed ensembles per fold
+  (+0.0053 on fold 2). They wait for the 5-fold results and the user's decision.
+- **FINAL rule (coordinator decision ~06:25, replaces the draft above):**
+  - **markhor:** stage3 grad-norm median ≤ 0.002 at epoch 14.
+  - **kagu:** in-epoch train AUC < 0.75 at epoch 14. Stage3 is still logged for later calibration.
+  - Why kagu uses train AUC: it separates the one stalled case (0.7223) from every healthy run (0.774–0.798) with margin
+    on both sides. The 16³ readout changes stage3 gradient scale, not what train AUC means.
+  - The `stall_rule_mode_approved` flag is dropped and never created.
+  - **Both thresholds are post hoc, calibrated on ONE stalled example** (markhor-f2 seed 2026). They are unvalidated
+    rules of thumb, not measured detectors.
+  - At merge, report per fold whether the rule fired, with its numbers, and the seed used.
+  - Fold 0 under the final rule: markhor f0 passes (stage3 0.0038), kagu f0 passes (train 0.7834). Fold 2 markhor
+    seed 2026 fires (stage3 0.0015).
+  - The supervisor was restarted with the final rule before any promotion reached epoch 14 (see its log lines).
+
+**`margay` fold 0: FINISHED 2026-09-14 06:29** (clean relaunch). `models/margay`, campaign `lift3d`.
+- **What:** pangolin's window-MIL readout, op-for-op (parity PASS: sampler 0 mismatches, head logit diff 0.0), on the
+  frozen DINOv2-B **PCA-128** token cache instead of pangolin's 768-d tokens.
+  - Recipe as pangolin: batch 4, drop_last, slot drop 0.2, fp16 train / fp32 eval, AdamW with wd on ≥2-D params except
+    slot_emb.
+  - OneCycle max_lr **1.41e-4** (median of 5 LR-range estimator settings), 60 epochs, patience off, seed 2026.
+  - Wall time 1,324 s, in parallel with the promotions.
+- **Result:** best **0.8078 @ep53**, last 0.8075 (slope ≈ 0). Hard 0.6632, typical 0.8192, clean train at the best
+  checkpoint 0.8365.
+  - Curve: 0.699 @ep5, 0.766 @ep10, 0.795 @ep20, 0.801 @ep30, 0.805 @ep40, 0.808 @ep50.
+  - In-epoch train 0.817 @ep60. Validation loss lowest at ep42 (0.4429).
+  - Logit std at the best epoch 0.89 (min 0.66), grad-norm median 0.45, clip 0.
+  - 19 fp16 skipped steps over 60 epochs (pangolin: 16 over 47).
+- **Same 881 studies (overall / hard / typical):** margay 0.8078 / 0.6632 / 0.8192 · pangolin 0.8343 / 0.6919 / 0.8460 ·
+  pudu 0.8082 / 0.6602 / 0.8190 · markhor 0.8417 / 0.7001 / 0.8507 · wmil 0.8649 / 0.7394 / 0.8747.
+  - margay − pangolin, per label: ACL −0.036, MCL −0.021, Medial Meniscus −0.055, Lateral Meniscus −0.040,
+    Medial OA −0.052, Lateral OA −0.034, PF OA −0.038, Effusion −0.003, Synovitis −0.017, Baker's −0.023,
+    Contusion −0.004, Fracture +0.004.
+  - margay − pudu: −0.0004 overall. Structural labels are lower (Lateral Meniscus −0.029, Lateral OA −0.022); fluid and
+    Fracture labels higher (Fracture +0.031, Synovitis +0.023, Effusion +0.015).
+- **Tentative reading (not final):**
+  - Same readout, PCA-128 vs 768-d tokens: −0.0265. Same PCA-128 tokens, window vs per-token readout: −0.0004.
+  - That points at the **token compression** (PCA-128 of frozen DINOv2-B) as the ~0.026 cost behind quoll/pudu's
+    ceiling, not the readout.
+  - Caveat: margay is underfit (train 0.817, flat val), and the LR-range pick under-shot every lift3d arm. **zorilla**
+    (same at max_lr 3e-3) runs next through the gated waiter. The reading uses the better of the two, and both are
+    reported.
+- **Probes (06:30, `outputs/lift3d/margay_probe.log`):**
+  - **Eval path PASS:** reloaded best.pt reproduces 0.8078459 exactly; max |pred diff| vs preds_val.csv is 3.0e-8.
+  - **No collapse:** per-label val prediction std 0.126 (MCL) to 0.226 (Medial OA); 0 labels below 1e-3.
+  - Geometry shuffle: not applicable (no geometry).
+  - **Slot drop** (AUC change without the slot, on the studies that have it):
+
+    | slot | change | studies with slot |
+    |---|---|---|
+    | AX_FLUID_FS | −0.0180 | 877 |
+    | COR_FLUID_FS | −0.0100 | 857 |
+    | SAG_FLUID_FS | −0.0037 | 818 |
+    | SAG_FLUID_NOFS | −0.0005 | 558 |
+    | SAG_T1 | −0.0005 | 369 |
+    | COR_T1 | +0.0011 | 581 |
+
+    The model relies on the fluid-sensitive fat-sat planes, axial most. That is the same ordering as the 2D attention
+    study, where AX_FLUID_FS cost −0.0266.
+  - So margay is trained and evaluated correctly. Its 0.8078 is a real number for this readout at this lr, not a
+    plumbing artefact.
+
+**STALL-RULE trigger #1: `markhor-f1` seed 2026 at epoch 14 (06:35:33) → restarted as `markhor-f1-s2` (seed 2027).**
+- **Numbers at ep14 (training signals only):** stage3 grad median **0.0019** (threshold ≤ 0.002 → FIRE), in-epoch
+  train AUC 0.7356.
+- **Trajectory, ep3 → ep14:**
+
+  | epoch | 3 | 6 | 8 | 10 | 12 | 13 | 14 |
+  |---|---|---|---|---|---|---|---|
+  | stage3 grad median | 0.0053 | 0.0026 | 0.0021 | 0.0018 | 0.0016 | 0.0017 | 0.0019 |
+  | train AUC | 0.698 | 0.715 | 0.722 | 0.728 | 0.734 | 0.735 | 0.736 |
+  | head grad | 0.125 | 0.091 | 0.072 | 0.057 | 0.049 | 0.049 | 0.048 |
+
+  - This is the same signature as the stalled markhor-f2 seed 2026 (stage3 0.0014–0.0015, train 0.716–0.722 at
+    ep12–14).
+  - The stage3 value is close to the threshold (0.0019 vs 0.002). Train AUC 0.736 is far below the healthy range
+    (0.774–0.782) and would also fire kagu's 0.75 rule, so the trigger is not a threshold-edge accident.
+- **Action by the supervisor:** trainer tree stopped (logged exit 143); run moved to
+  `outputs/lift3d/stalled/markhor-f1/` (14 epochs, logs kept); `markhor-f1-s2` launched immediately with identical args
+  and `--seed 2027` (trainer PID 1901530, nice 10).
+  - ps check: markhor-f3 / markhor-f4 (seed 2026) and markhor-f1-s2 (seed 2027) are running; the old trainer is gone.
+- **Validation was not used.** For the record only, ep14 val was 0.7133.
+- **Stall rate so far at lr 3e-3, markhor, seed 2026:** 2 of 4 folds that reached ep14 (f2, f1); f0 healthy; f3 and
+  f4 not yet at ep14. That is high enough to make the plateau fix (warm-up / head-lr warm-up / stage3 deep
+  supervision) the main candidate for the next formulation. It is still not queued, per instruction.
+- **Cost:** fold 1 restarts about 24 min later; markhor-f1-s2's ETA is about 08:25, so the markhor-cv5 merge moves to
+  about 08:30.
+
+**STALL-RULE trigger #2: `markhor-f3` seed 2026 at ep14 (06:37:36) → `markhor-f3-s2` (seed 2027).**
+- **Numbers:** stage3 median 0.0019 (FIRE), train AUC 0.7243.
+- **Action:** stopped, moved to `outputs/lift3d/stalled/markhor-f3/`, relaunched with `--seed 2027`
+  (trainer PID 1903359).
+- The trainer seeds init as `seed + fold`, so markhor-f3 seed 2026 and markhor-f2-s2 (seed 2027, fold 2) share init
+  seed 2029. f3 stalled and f2-s2 escaped, so the stall is not fixed by the initial weights alone.
+
+**`markhor-f4` seed 2026 at ep14 (evaluated by hand at 06:40:53): PASS.**
+- Stage3 median 0.0036, train AUC 0.7624.
+- Stage3 went 0.0069 @ep3 → 0.0017 @ep10 → 0.0036 @ep14, a late escape at ep12–13. Train 0.723 @ep10 → 0.762 @ep14.
+- **markhor seed-2026 tally at ep14:** f0 pass, f1 FIRE, f2 FIRE (post hoc), f3 FIRE, f4 pass. That is 3 of 5.
+
+**Coordinator pause condition and supervisor v2 (06:4x).**
+- **New rule:** if any seed-2027 restart also fires at ep14, or fold 4 fires after the two restarts, stop launching
+  seed restarts and report. Seed restarts stay capped because 3 of 4 stalls point at the formulation.
+- **Supervisor stops:** supervisor v1 (PID 1889990) was stopped at 06:4x, before markhor-f4's ep14 row was evaluated,
+  so that a fold-4 trigger could not auto-launch a restart before the pause logic existed. f4 was evaluated by hand
+  (pass).
+- **Supervisor v2** (`scripts/lift3d_promote_supervisor.py`, PID 1908774, 06:42:35):
+  - It **rebuilds each fold's state** from `models/`, `outputs/lift3d/stalled/` and the running trainers. It skips
+    seeds already stalled, adopts `-s2` / `-s3` runs, and treats any run with a logged `STALL-RULE` line as already
+    evaluated.
+  - It **pauses seed restarts** if a seed-2027+ run fires (or anything fires once paused). The run is left going, no
+    restart is launched, and it writes the flag `outputs/lift3d/promote_restarts_paused`.
+  - Its state line showed: markhor-f1-s2 / markhor-f3-s2 / markhor-f4 running (f4 already evaluated), kagu f1–f4
+    pending, restarts not paused.
+- **My mistake with zorilla:**
+  - The gated zorilla waiter (PID 1890234) watched v1's PID as "promotions still running". When v1 was stopped, the
+    waiter's measurement loop exited with its default HOLD, the hold loop ended at once, and **zorilla started at
+    06:40:12 without a measured gate decision**.
+  - I stopped zorilla at 06:41 (trainer tree killed and verified; the promotions were untouched). Its partial run is in
+    `outputs/lift3d/zorilla_started_early/`.
+  - The skipped gate was measured afterwards from the logs:
+    - with margay: 107.8 s per epoch (last 10 min before margay exited);
+    - without margay: 96.3 s (first 2 epochs per run after the probes, before 06:40:12);
+    - that is **+11.9 % → HOLD** under the gate's own ≥ 10 % rule.
+  - zorilla is now held by `outputs/lift3d/queue_zorilla_hold.sh` (PID 1909045). It waits for supervisor v2 to exit,
+    then re-checks parity and runs zorilla + probes (margay probes are not re-run).
+  - Lesson: a waiter's "still running" check must follow the job it protects, not the process that launches it.
+
+**Seed-2027 restarts at ep14 (supervisor v2): both PASS, so the coordinator's pause condition is NOT met.**
+- **`markhor-f3-s2`** (07:10:35): stage3 median 0.0044, train AUC 0.7731 → clear pass.
+- **`markhor-f1-s2`** (07:08:05): stage3 median **0.0021** (threshold ≤ 0.002), train AUC 0.7512 → **pass by 0.0001**.
+  - Trajectory: stage3 0.0034 @ep3, 0.0015 @ep6, 0.0012 @ep8–10, 0.0011 @ep11, 0.0012 @ep12, 0.0015 @ep13,
+    0.0021 @ep14. Train AUC 0.720 @ep6 → 0.751 @ep14.
+  - From ep6 to ep13 its stage3 gradient sat below the stalled seed-2026 run of the same fold (0.0016–0.0019).
+    The ep14 value is either the start of a late escape (like markhor-f4: 0.0017 @ep10 → 0.0036 @ep14) or noise at
+    the threshold.
+  - The rule is applied as approved (no override). Epochs 15–17 are being watched for information only.
+  - **Follow-up, ep15–17: a real late escape, so the pass was right.**
+
+    | epoch | 14 | 15 | 16 | 17 |
+    |---|---|---|---|---|
+    | stage3 median | 0.0021 | 0.0035 | 0.0038 | 0.0038 |
+    | train AUC | 0.751 | 0.754 | 0.762 | 0.774 |
+
+    - This is the markhor-f4 pattern (0.0017 @ep10 → 0.0036 @ep14), about 3 epochs later.
+    - Two of the three runs that escaped did so at ep12–15, right at the ep14 decision point. The single-epoch check
+      is therefore sensitive to timing. A 2-epoch confirmation (ep14 and ep15 both ≤ 0.002) would have cut the risk of
+      a false stop, and would not have changed any decision so far: f1 / f3 seed 2026 were still at 0.0016–0.0019 at
+      ep12–14. Not applied; noted for the coordinator.
+- **Stall rule refined (coordinator approval ~07:2x; post hoc):** the rule now fires only when the condition holds at
+  **BOTH ep14 and ep15**.
+  - markhor: stage3 median ≤ 0.002 at ep14 and ep15. kagu: train AUC < 0.75 at ep14 and ep15.
+  - Cost: one extra epoch on a true stall. Benefit: fewer stops of runs that are about to escape (f4, f1-s2 escaped at
+    ep12–15).
+  - Also calibrated after the fact, on the same few runs.
+  - **Past decisions are unchanged:** f1 / f3 seed 2026 stops, f4 / f1-s2 / f3-s2 passes, and the fold-2 post-hoc
+    seed-2027 choice. For the stopped runs, ep15 was never trained, so the new rule cannot be re-applied to them.
+  - Applies from supervisor v3 onward (every kagu fold, and any later restart).
+- Package seeds so far: markhor fold 1 → seed 2027, fold 2 → seed 2027 (post hoc), fold 3 → seed 2027,
+  folds 0 and 4 → seed 2026.
+
+**Plateau-fix CPU smokes, part 1 (fold 1, 96 train / 48 val, 3 epochs, batch 16, lr 3e-3, seed 2026).**
+- **Control (markhor config) is valid:**
+  - params 3,748,396; init loss 0.4866 = expectation.
+  - Per-group params: adapter 24,960 / stem 12,800 / stage1 443,136 / down1 166,112 / stage2 996,480 /
+    down2 332,096 / stage3 1,771,008 / head 1,804.
+  - stage3 grad median per epoch 0.00685 / 0.00572 / 0.00360; head 0.278 / 0.209 / 0.213.
+  - With 18 total steps, OneCycle peaks at step 3, so ep2–3 are already in decay.
+  - Val AUC (0.53–0.55 on 48 studies) means nothing at this size; this is a plumbing check only.
+- **The first hoatzin and colugo smokes were INVALID (my mistake).**
+  - The loop used `set -- $spec` in zsh, which does not word-split, so the whole spec became the run name
+    (`lift3d_plateau_hoatzin --pct-start 0.3`) and **no flag reached the trainer**.
+  - hoatzin reproduced control exactly (loss 0.5512 / 0.5092 / 0.4936, val 0.5385 / 0.5499 / 0.5293), which is how
+    it was caught.
+  - The colugo run was stopped mid-epoch. Both misnamed dirs and logs were deleted (paths quoted).
+- **Rerun** under `bash` with array arguments. Each run's `cmd.txt` and meta `config` (`pct_start`, `aux_stage3`,
+  `groups` including `aux`) are checked before its numbers are used.
+
+**Plateau-fix CPU smokes, part 2: hoatzin and colugo (valid rerun, 07:11–07:24).**
+- **Same setup as control:** fold 1, first 96 train / 48 val studies, 3 epochs of 6 steps, batch 16, lr 3e-3, seed 2026,
+  CPU fp32, `CUDA_VISIBLE_DEVICES=""`. Outputs in `outputs/smoke_runs/lift3d_plateau_{control,hoatzin,colugo}/`.
+- **Flags verified:** `cmd.txt` and meta `config` show hoatzin `pct_start 0.3`, and colugo `aux_stage3 0.3` with an
+  `aux` group in meta.
+
+  | | control (markhor) | **hoatzin** (`--pct-start 0.3`) | **colugo** (`--aux-stage3 0.3`) |
+  |---|---|---|---|
+  | params | 3,748,396 | 3,748,396 | 3,750,200 (+1,804 aux head) |
+  | init loss (main head) / expected | 0.4866 / 0.4866 | 0.4866 / 0.4866 | 0.4866 / 0.4866 |
+  | lr at steps 1–3 | 2.0e-3, 3.0e-3, 2.9e-3 | 4.7e-4, 1.4e-3, 2.3e-3 (peak at step 5) | as control |
+  | **stage3 grad, step 1** | **0.0** | **0.0** | **0.1228** |
+  | stage3 grad median, ep1 / ep2 / ep3 | 0.0069 / 0.0057 / 0.0036 | 0.0103 / 0.0064 / 0.0033 | **0.0233 / 0.0092 / 0.0086** |
+  | head grad median, ep1–3 | 0.278 / 0.209 / 0.213 | 0.258 / 0.209 / 0.191 | 0.273 / 0.203 / 0.187 |
+  | aux-head grad median, ep1–3 | – | – | 0.075 / 0.053 / 0.056 |
+  | train loss, ep1–3 | 0.551 / 0.509 / 0.494 | 0.555 / 0.510 / 0.493 | 0.715 / 0.654 / 0.640 (includes 0.3 × aux BCE) |
+
+- **Reading, plumbing only:**
+  - **colugo** does what it was built for. Stage3 receives gradient from the first step (0.12 vs exactly 0 with the
+    zero-init main head), and its per-epoch stage3 median is 2.4–3.4× control's.
+  - The main head's init loss is untouched. The aux term implies an aux BCE of about 0.55 on train, which is sane.
+  - **hoatzin** changes only the lr schedule, as intended (step-1 lr 4.7e-4 vs 2.0e-3). Its stage3 gradient still
+    starts at 0 because the zero-init head is unchanged.
+  - In an 18-step run, OneCycle with pct 0.3 peaks at step 5 instead of step 3. Nothing about the 60-epoch warm-up
+    (peak at ep18 vs ep9) can be seen here.
+  - Validation AUC on 48 studies after 18 steps (0.46–0.60) is not interpretable.
+  - **Neither smoke can show whether the plateau escape improves.** That needs full GPU runs.
+- **Proposed test design (not queued):** run hoatzin and colugo on fold 3 at seed 2026, the configuration that stalled
+  (markhor-f3: stage3 0.0019 at ep14).
+  - The same seed and fold remove seed variance, so escape or stall by ep14–15 is a direct read of the fix.
+  - Stop each at ep20 if only the escape question matters (~35 min per run at the current 3-trainer load), or run to
+    60 epochs for a scored comparison against markhor-f3-s2 (seed 2027).
+
+**Plateau-fix stall tests launched (coordinator ~07:3x): `hoatzin-f3-stalltest` and `colugo-f3-stalltest`.**
+- **Setup:** the exact stalled configuration, markhor fold 3, seed 2026, PCA-128, lr 3e-3, head ×1, token drop 0.1,
+  slot drop 0.15, jitter ×1, batch 16, 4 workers.
+  - Differences: `--pct-start 0.3` (hoatzin) or `--aux-stage3 0.3` (colugo).
+  - The **60-epoch OneCycle schedule is kept** and training stops after epoch 20 (`--stop-after 20`, a new trainer
+    flag; default 0 = off). A plain `--epochs 20` would have compressed the warm-up and broken the comparison.
+  - Outputs in `outputs/smoke_runs/{hoatzin,colugo}-f3-stalltest/`, logs in `outputs/lift3d/<name>.log`.
+  - Per-epoch stage3 / head grad medians and train AUC are in the curve rows.
+  - RNG caveat: colugo's aux head is built last in `__init__`, so the main net's init is identical to markhor-f3 seed
+    2026. Its extra init draws still shift the global RNG, which changes slot-drop masks. hoatzin's lr differs from
+    step 1. Neither run replays the stalled trajectory exactly; both share its seed, init and fold.
+- **Pass criteria (coordinator):** stage3 grad median > 0.002 at ep14 AND ep15, and train AUC ≥ 0.76 by ep15.
+  - References: stalled markhor-f3 seed 2026 at ep14 had 0.0019 / 0.7243; markhor-f3-s2 at ep14 had 0.0044 / 0.7731.
+  - Val at ep20 is context only.
+- **Scheduling:**
+  - `outputs/lift3d/queue_stalltest.sh` waits for markhor-f4's trainer to exit (~08:18). It launches both tests
+    together if the card has ~5.5 GB each of room under 30.5 GB, otherwise one after the other.
+  - **Supervisor v4** (swapped in with the same safe order: zorilla hold waiter first) adds a launch hold. While
+    `outputs/lift3d/promote_hold_launches` exists, nothing new launches, so the stall tests run before kagu-f1.
+    This delays kagu by about 35 min.
+  - When the tests finish, the launcher writes `outputs/lift3d/stalltest_f3_result.json`:
+    - if neither fix passes, it removes the hold and kagu continues unchanged;
+    - if either passes, it **keeps the hold** and I report to the coordinator before any kagu launch, because kagu
+      fold 0 was trained without the fix.
+
+**Plateau-fix stall tests: RESULT (08:40): NEITHER fix passes.** `outputs/lift3d/stalltest_f3_result.json`.
+- **Setup:** markhor fold 3, seed 2026 (the stalled configuration), 60-epoch schedule, stopped after ep20.
+  hoatzin = `--pct-start 0.3`; colugo = `--aux-stage3 0.3`.
+- **Pass criteria (coordinator):** stage3 > 0.002 at ep14 AND ep15, and train AUC ≥ 0.76 by ep15.
+
+  | run | stage3 ep14 / ep15 | train AUC ep14 / ep15 | pass? | stage3 @ep20 | train @ep20 | [context] val @ep20 |
+  |---|---|---|---|---|---|---|
+  | markhor-f3 seed 2026 (stalled, stopped @ep14) | 0.0019 / – | 0.7243 / – | (FIRED) | – | – | – |
+  | **hoatzin-f3-stalltest** | **0.0016 / 0.0015** | 0.7207 / **0.7240** | **no** (both criteria) | 0.0025 | 0.7539 | 0.7562 |
+  | **colugo-f3-stalltest** | 0.0026 / 0.0025 | 0.7287 / **0.7332** | **no** (train AUC) | 0.0035 | 0.7638 | 0.7599 |
+  | markhor-f3-s2 seed 2027 (healthy) | 0.0044 / 0.0047 | 0.7731 / 0.7849 | – | – | – | – |
+
+- **Trajectories (train AUC, stage3 median):**
+  - The stalled run went 0.7170 / 0.0017 @ep10 → 0.7243 / 0.0019 @ep14.
+  - hoatzin went 0.7144 / 0.0019 @ep10 → 0.7240 / 0.0015 @ep15 → 0.7539 / 0.0025 @ep20. It is on the stalled
+    trajectory, if anything slightly below it, through ep17, and stage3 only starts rising at ep18–20.
+  - colugo went 0.7185 / 0.0020 @ep10 → 0.7332 / 0.0025 @ep15 → 0.7638 / 0.0035 @ep20. It is +0.004–0.009 train AUC
+    above the stalled run by ep14–15, far below seed 2027 (0.7849 @ep15).
+- **Confounds:**
+  - **hoatzin:** with pct_start 0.3 the lr peaks at ep18. At ep14–15 it is still in warm-up (2.7e-3 @ep14 vs the
+    3.0e-3 peak), so the test window partly measures "not yet at peak lr". The stage3 rise at ep18–20 coincides with
+    the lr peak, a possible delayed escape outside the approved window. On these criteria it fails; it does not
+    prevent the plateau, at most it shifts it.
+  - **colugo:** its stage3 gradient includes the aux head's direct gradient, so **stage3 > 0.002 is not a valid
+    stall signal for this arm** (it is inflated by construction). Its passing of that criterion means nothing. Train
+    AUC is the clean signal, and it fails (0.7332 < 0.76). The aux head's own gradient decays 0.058 → 0.015 by ep14,
+    so its push on stage3 fades as the aux head fits.
+- **Reading:**
+  - Neither a longer warm-up nor stage3 deep supervision, as parameterised, prevents the plateau on this seed/fold.
+    Both stay close to the stalled trajectory for 15 epochs, while a different seed (2027) escapes with the unchanged
+    recipe.
+  - That points away from "the backbone gets no gradient" (colugo supplies gradient and still plateaus) and towards
+    **what the head latches onto early**. With the per-token head at lr 3e-3 from the start, a shallow solution forms
+    that the 3D stages then only slowly improve on.
+- **Next formulations, ranked, not queued:**
+  1. **Head-lr warm-up / delayed head:** head lr ×0.1 (or frozen) for the first ~5 epochs, then ×1, so the early
+     signal has to route through the 3D stages. This is the untested option from the original list and targets the
+     reading above.
+  2. **Non-zero small init of the main head** (std 1e-3): gradient to stage3 from step 1 without an extra loss term.
+     colugo suggests gradient alone is insufficient, so this ranks below 1.
+  3. **2-seed ensembles per fold** as the pragmatic route: escapes are seed-dependent, averaging seeds is
+     variance-reduction (+0.0053 on fold 2), and it is independent of the plateau mechanism.
+- **Consequence:** per the launcher rule the launch hold was removed at 08:40:54. Supervisor v4 logged HOLD OFF and
+  launched kagu-f1 (08:41:17), kagu-f2 (08:42:49) and kagu-f3 (next), unchanged: seed 2026, stall rule train AUC <
+  0.75 at ep14 AND ep15, seed restarts for kagu if it fires.
+
+**`markhor-cv5` MERGED (2026-09-14 08:30), the first 5-fold 3D-lift system.** Campaign `lift3d`.
+- **Merge:** new `scripts/lift3d_merge_folds.py`. `wmil_merge_folds.py` refuses because the lift3d `variant` stores the
+  run name in `arm`; the new script compares variants with only `arm` ignored, and the five markhor runs are
+  identical otherwise. It records per-fold seeds and stall-rule log lines, copies preds and curves, symlinks the
+  original `best.pt` files and writes `checkpoints.json`.
+  - Registered with `register_folds.py`.
+  - Report: new `scripts/lift3d_cv5_report.py` → `outputs/lift3d/cv5_report_markhor.json`.
+- **Per fold (package = stall rule applied):**
+
+  | fold | run | seed | stall rule at ep14 (training signals) | best val | best ep | hard (fold) | Δ vs wmil | Δ vs binturong |
+  |---|---|---|---|---|---|---|---|---|
+  | 0 | markhor | 2026 | ran before the rule; post hoc stage3 0.0038 / 0.0036 (ep14/15) → pass | 0.8417 | 42 | 0.7001 | −0.0233 | −0.0264 |
+  | 1 | markhor-f1-s2 | 2027 | seed 2026 FIRED (stage3 0.0019, train 0.7356) → stopped; seed 2027 pass by 0.0001 (0.0021), escaped at ep15 | 0.8128 | 48 | 0.5848 | −0.0357 | −0.0396 |
+  | 2 | markhor-f2-s2 | 2027 | post hoc: seed 2026 fires (0.0015 / 0.0017); seed 2027 pass (0.0052) | 0.8522 | 36 | 0.6568 | −0.0225 | −0.0287 |
+  | 3 | markhor-f3-s2 | 2027 | seed 2026 FIRED (0.0019, 0.7243) → stopped; seed 2027 pass (0.0044, 0.7731) | 0.8292 | 36 | 0.6623 | −0.0296 | −0.0323 |
+  | 4 | markhor-f4 | 2026 | pass (0.0036, 0.7624; evaluated by hand) | 0.8382 | 37 | 0.6913 | −0.0248 | −0.0299 |
+
+- **Summary:**
+
+  | system | CV mean ± sd | OOF (rank-pooled) | hard | typical | resid. corr with markhor-cv5 |
+  |---|---|---|---|---|---|
+  | **markhor-cv5** (package) | **0.8348 ± 0.0132** | **0.8346** | 0.6583 | 0.8495 | – |
+  | markhor-cv5-f2seed2026 | 0.8294 ± 0.0102 | 0.8289 | 0.6478 | 0.8439 | – |
+  | wmil-mlp-cv5 | 0.8620 ± 0.0085 | 0.8617 | 0.7049 | 0.8752 | 0.856 |
+  | binturong-cv5 | 0.8662 ± 0.0093 | 0.8658 | 0.7148 | 0.8782 | 0.864 |
+
+  - Hard / typical are computed on the rank-pooled OOF against the frozen cohort. `register_folds.py` reports
+    hard 0.6584 / typical 0.8480 for markhor-cv5; the small typical difference comes from its pooling.
+  - The references' hard / typical are computed by the same script and method on the same 4,407 studies (read back
+    from `cv5_report_markhor.json`).
+- **Blend with binturong-cv5** (per fold, per label rank average (1−w)·binturong + w·markhor):
+
+  | w | CV | Δ CV | folds up | OOF | Δ OOF | Δ hard | Δ typical |
+  |---|---|---|---|---|---|---|---|
+  | 0.1 | 0.8699 | +0.0037 | 5/5 | 0.8695 | +0.0037 | +0.0005 | +0.0038 |
+  | **0.2** | 0.8721 | **+0.0059** | **5/5** | 0.8717 | +0.0059 | **−0.0008** | +0.0061 |
+  | **0.3** | **0.8728** | **+0.0066** | **5/5** | 0.8724 | +0.0066 | −0.0044 | +0.0070 |
+  | 0.4 | 0.8719 | +0.0057 | 5/5 | 0.8716 | +0.0057 | −0.0089 | +0.0065 |
+  | 0.5 | 0.8693 | +0.0031 | 4/5 | 0.8690 | +0.0031 | −0.0146 | +0.0041 |
+
+  - The same sweep with markhor-cv5-f2seed2026 gives w 0.3: +0.0058 (5/5).
+- **Reading:**
+  - On its own, markhor-cv5 is 0.027–0.031 below the 2D production systems on every fold, and further behind on the
+    hard cohort (−0.047 / −0.057).
+  - As a blend member with binturong it adds **+0.006 CV, positive on 5/5 folds at w 0.2–0.4**. The gain is on the
+    typical cohort; the hard cohort is flat at w 0.2 and worse from w 0.3.
+  - Residual correlation 0.864 is low for this project, compared with 0.88–0.90 between single-fold 3D runs and wmil.
+    That is consistent with a different error structure.
+- **Caveats (must accompany any submission decision):**
+  1. The blend weight is chosen on the same OOF it is scored on, a 5-point sweep, so it is mildly optimistic. w 0.2
+     is the conservative choice (hard flat).
+  2. CLAUDE.md governing fact #2: **cross-model diversity blends have not transferred to the LB** three times
+     (+0.0054 → −0.012, +0.0081 → 0.000, +0.0109 → +0.001); variance reduction does transfer. This is a cross-family
+     diversity blend.
+  3. Governing fact #1: the proxy→LB offset is family-specific and unmeasured for the 3D-lift family, so no LB number
+     can be inferred from this OOF.
+  4. The package's seeds were picked by a post-hoc training-signal rule (fold 2 fully post hoc). The f2-seed-2026
+     variant bounds that effect: −0.0054 CV, −0.0008 blend gain at w 0.3.
+- **Checkpoints for the kit agent** (original paths, not renamed; also in `models/markhor-cv5/checkpoints.json` and
+  symlinked as `models/markhor-cv5/fold{k}/best.pt`):
+  - `models/markhor/fold0/best.pt`
+  - `models/markhor-f1-s2/fold1/best.pt`
+  - `models/markhor-f2-s2/fold2/best.pt`
+  - `models/markhor-f3-s2/fold3/best.pt`
+  - `models/markhor-f4/fold4/best.pt`
+  - All are TamarawNet(topk 16, c_tok 128, readout 8); load strictly with the current `src/lift3d/net3d.py` (aux=False).
+- **Side note, fold-2 seed average (coordinator item 3; not part of any package):**
+  - Rank-averaging markhor-f2 (seed 2026, 0.8250) and markhor-f2-s2 (seed 2027, 0.8522) gives **0.8575** on fold 2
+    (hard 0.6381, typical 0.8712).
+  - That is +0.0053 over the better seed, with between-seed Spearman 0.727.
+  - A 2-seed-per-fold markhor would be a variance-reduction member, the kind of gain that has transferred to LB.
+    Not queued.
+- **Per-fold runs** markhor-f1-s2 (0.8128 @48, hard 0.5848), markhor-f3-s2 (0.8292 @36, hard 0.6623) and markhor-f4
+  (0.8382 @37, hard 0.6913) are registered only through the merge. Their individual run dirs keep report.html and
+  scores_folds.json.
+
+**Item 1 DONE: `scripts/lift3d_slot_agreement.py`, the §10 cross-slot agreement metric as a reusable, fold-aware script (2026-09-14 15:0x).**
+- **What it computes:** per study, every slot's tokens are lifted with `lift.study_frame` + `lift.lift_study` (the
+  trained arms' exact frame and mixed-position rule). For each slot pair, the median over co-covered voxels of:
+  - raw cosine;
+  - centred cosine (each slot's mean removed);
+  - the 18 mm roll control (raw and centred);
+  - a **new other-study control**: slot A of this study vs slot B of the previous study at the same grid voxel. This is
+    olinguito's criterion (b).
+  - Also the 4.5 mm self ceiling and the per-series offset share. Per-pair medians over studies, §10 kind ranges, JSON.
+- **Options:**
+  - `--select reference` (the §10 set: 3 viewer examples + 37 random six-slot studies, seed 0) or `--select fold
+    --fold k --split val|train --n N --min-slots m` (frozen report-hash folds).
+  - `--tokens` (any S3-layout cache, e.g. a future addax cache).
+  - `--transform file.py:function` (per-slot token map applied before lifting, olinguito's hook).
+- **Acceptance test PASS:** reference mode reproduces the original §10 probe's printout on **all 21 pairs, 51 values,
+  0 mismatches at 1e-3**: raw same-voxel, centred, 18 mm control, 4.5 mm ceiling.
+  - Check script: `check_slot_agreement_acceptance.py`, throwaway, in the session scratchpad.
+  - Output: `outputs/lift3d/slot_agreement_reference.json`, 104 s CPU for 40 studies.
+- **Finding while building it: the 18 mm control depends on the grid convention.**
+  - The §10 probe rolled the viewer's un-mirrored grid, so for right knees its shift points the opposite way on the
+    first axis of the model's mirrored grid.
+  - Rolled +4 on the model grid, the control reads 0.041–0.089 (cross-plane FS) instead of 0.055–0.117.
+  - `--shift-convention viewer` (default) reproduces §10; `model` is available. Both are valid controls and both stay
+    far below same-voxel agreement. The model-convention run is kept as `slot_agreement_reference_modelshift.json`.
+- **New numbers, other-study same-voxel control (centred, model grid):**
+
+  | pair type | other-study control | same voxel (raw) |
+  |---|---|---|
+  | same plane, similar contrast | 0.499 | 0.936 |
+  | same plane, fat-sat vs not | 0.428–0.461 | 0.698–0.733 |
+  | different plane, same sequence (fluid FS) | 0.173–0.267 | 0.249–0.429 |
+  | different plane and sequence | 0.141–0.285 | 0.151–0.454 |
+
+  - **A large part of cross-plane "agreement" is positional and anatomical, common to all knees.** The other-study
+    control is 0.17–0.27 against 0.25–0.43 same-voxel, so the study-specific cross-plane signal is small.
+  - This sets olinguito's criterion (b): its projection must raise same-voxel agreement without raising the
+    other-study control in step.
+- **Item 5 launched in parallel (14:53–14:54):** `fanaloka-f3-stalltest` (head lr ×0.1 for epochs 1–5) and
+  `kinkajou-f3-stalltest` (head frozen for epochs 1–5).
+  - Markhor fold 3, seed 2026, 60-epoch schedule stopped at ep20, same pass rule as the hoatzin/colugo tests.
+  - Trainer flag `--head-warmup-epochs N --head-warmup-mult m` (default off). Unit-tested against the real
+    `make_optimizer` + OneCycleLR: head groups exactly × m during warm-up and unscaled after, body groups never touched,
+    defaults identical.
+  - Launcher `outputs/lift3d/queue_stalltest_headwarmup.sh` → `outputs/lift3d/stalltest_f3_headwarmup_result.json`.
+- **DESIGN BUG, not a result: `kinkajou-f3-stalltest` (`--head-warmup-mult 0`) stopped at ep5 (15:03, coordinator).**
+  - The tamaraw main head's last conv is **zero-initialised**. Freezing it keeps the output exactly constant
+    (p = 0.5): val and train AUC are 0.5000 at every epoch 1–5, hard 0.5000.
+  - With zero weights, the gradient reaching the trunk through the head is exactly zero (`gnorm_stage3_median` 0.0
+    for ep1–5). For five epochs nothing learns, and afterwards the run is only a delayed copy of the control.
+  - It cannot test "force early learning through the 3D layers". My mistake: I built the freeze option without
+    checking it against the zero-init head.
+  - Folder `outputs/smoke_runs/kinkajou-f3-stalltest/` and log kept for audit. The trainer tree was stopped by exact
+    argv and verified with ps; fanaloka (head lr ×0.1, stage3 grads 0.0006–0.0023, a valid test) continues.
+  - **Fix for the freeze test:** new trainer flag `--head-init-std s` (default 0 = zero init, unchanged). It
+    re-initialises the main head's last conv to N(0, s²) with bias 0, so the frozen random readout passes gradient to
+    stage3 from step 1.
+  - **Replacement arm: `zokor-f3-stalltest`** = markhor + `--head-init-std 0.01 --head-warmup-epochs 5
+    --head-warmup-mult 0`, fold 3, seed 2026, stop at ep20, same pass rule. The launcher checks at ep1 that stage3 grad
+    > 0 and val / train ≠ 0.5 before letting it run.
+  - zokor's ep1 gate passed (15:07): stage3 0.0159, val 0.5219, train 0.4973. It is running.
+
+**Item 5: `fanaloka-f3-stalltest` (head lr ×0.1 for ep1–5) FAILS the stall test (15:28).**
+`outputs/lift3d/stalltest_f3_headwarmup_result.json`
+- stage3 median ep14 / ep15 **0.0011 / 0.0014** (≤ 0.002); max train AUC by ep15 **0.7298** (< 0.76).
+- Context: val 0.7584 @ep20, clean train 0.7740.
+- Trajectory (train, stage3): ep3 0.486 / 0.0007 → ep5 0.684 / 0.0010 → ep10 0.717 / 0.0010 → ep15 0.730 / 0.0014 →
+  ep20 0.758 / 0.0024.
+- The slowed head sends LESS gradient into the trunk during the warm-up (stage3 0.0007–0.0010 over ep3–10, vs
+  0.0017–0.0027 in the stalled control). The run then follows the stalled trajectory; stage3 only rises from ep17.
+- Tally for fold 3 seed 2026, all failing the same rule:
+
+  | fix | stage3 ep14 / ep15 | max train by ep15 |
+  |---|---|---|
+  | hoatzin (pct_start 0.3) | 0.0016 / 0.0015 | 0.7240 |
+  | colugo (aux stage3 head) | 0.0026 / 0.0025, inflated | 0.7332 |
+  | fanaloka (head lr ×0.1) | 0.0011 / 0.0014 | 0.7298 |
+
+  | zokor (head frozen at N(0, 0.01²) init, ep1–5) | 0.0025 / 0.0026 | 0.7368 |
+
+  kinkajou was invalid (design bug).
+- **zokor result (15:44): FAILS the rule, but it is the only partial mitigation of the four.**
+  `outputs/lift3d/stalltest_f3_zokor_result.json`
+  - The stage3 criterion passes (0.0025 / 0.0026 > 0.002). This is a valid signal for this arm: no aux path, and
+    the gradient flows through the frozen random main head.
+  - Train AUC by ep15 is 0.7368 < 0.76 → FAIL.
+  - Trajectory (train / stage3 / val):
+
+    | epoch | 3 | 5 | 6 | 7 | 10 | 14 | 15 | 17 | 20 |
+    |---|---|---|---|---|---|---|---|---|---|
+    | zokor | 0.497 / 0.0057 / 0.542 | 0.548 / 0.0028 / 0.648 | 0.671 / 0.0040 / 0.714 | 0.700 / 0.0024 / 0.728 | 0.719 / 0.0022 / 0.729 | 0.735 / 0.0026 / 0.745 | 0.737 / 0.0026 / 0.751 | 0.752 / 0.0034 / 0.766 | 0.769 / 0.0039 / **0.778** |
+    | stalled markhor-f3 (s2026) | – | 0.708 / 0.0026 / 0.727 | – | – | 0.717 / 0.0017 / 0.725 | 0.724 / 0.0019 / 0.733 | – | – | – |
+    | healthy markhor-f3-s2 (s2027) | – | 0.708 / 0.0029 / 0.730 | – | – | 0.738 / 0.0027 / 0.758 | 0.773 / 0.0044 / 0.788 | 0.785 / 0.0047 / 0.792 | – | 0.816 / 0.0056 / 0.809 |
+
+  - The frozen head delays learning to ep6. Afterwards stage3 never falls to the stalled level (≥ 0.0022 vs 0.0017),
+    and train / val sit about +0.01 above the stalled run at ep14 (0.735 / 0.745 vs 0.724 / 0.733).
+  - [context] ep20 val: zokor 0.7783; hoatzin 0.7562, colugo 0.7599, fanaloka 0.7584.
+  - It is still far from the escaping seed (ep14 0.773 / 0.788, ep20 val 0.809).
+  - **Reading:** forcing the trunk to learn features for a fixed random readout helps a little, but it does not
+    reproduce the seed-2027 escape. None of the four plateau fixes passes the approved rule. Seed restarts and
+    2-seed ensembles remain the working mitigations.
+
+**Item 2: `olinguito` fold 0, alignment projection (15:08–15:19, 3 epochs, 1,320 steps, 66,112 params).**
+`outputs/lift3d/olinguito/fold0/proj.pt`
+- **Training:** fold-0 training studies only (3,526), batch 8 studies, 256 anchor voxels per study.
+  - InfoNCE τ 0.1 with 32 same-study negatives ≥ 18 mm away plus same-voxel other-study negatives (the other 7
+    studies in the batch).
+  - VICReg variance weight 1.0, covariance weight 0.1.
+  - Val proxy by epoch, 40 held-out six-slot studies (same / 18 mm / other-study): untrained 0.288 / 0.297 / 0.284;
+    ep1 0.734 / 0.170 / 0.493; ep2 0.697 / 0.120 / 0.434; ep3 0.694 / 0.117 / 0.419. Raw tokens 0.332 / 0.075 / 0.215.
+- **Acceptance (a)/(b)** on held-out fold-0 val, 40 six-slot studies, seed 0.
+  `lift3d_slot_agreement.py --select fold --transform scripts/train_olinguito.py:transform`
+  → `slot_agreement_f0val40_{raw,olinguito}.json`
+
+  | kind (mean over pairs) | same voxel raw → olinguito | 18 mm (centred) | other-study (raw) | same − other margin |
+  |---|---|---|---|---|
+  | different plane and sequence | 0.311 → **0.690** | 0.113 → 0.098 | 0.198 → **0.424** | +0.113 → +0.266 |
+  | different plane, fluid FS | 0.317 → **0.713** | 0.093 → 0.105 | 0.176 → **0.411** | +0.141 → +0.302 |
+  | same plane, fat-sat vs not | 0.712 → 0.820 | 0.183 → 0.103 | 0.426 → 0.440 | +0.285 → +0.379 |
+  | same plane, similar contrast | 0.941 → 0.868 | 0.178 → 0.090 | 0.524 → 0.428 | +0.417 → +0.440 |
+  | ceiling (4.5 mm self) | 0.936 → 0.943 | – | – | – |
+
+  - **(a) PASS:** cross-plane same-voxel rises to the same-plane level (every cross-plane pair lands at 0.68–0.72).
+  - **(b) MIXED:** the 18 mm control stays low (≈ 0.10). The other-study control DOUBLES (0.18–0.20 → 0.41–0.42),
+    although the study-specific margin also roughly doubles. Part of the learned agreement is shared anatomy /
+    position, despite the type-(b) negatives.
+  - The one loss: same-plane similar-contrast drops 0.941 → 0.868.
+- **Acceptance (c):** logistic probe on per-slot series means, fold 0.
+  - Wide sweep C 0.0005–0.2 (the recorded protocol; the default 3-value sweep undershoots: PCA-128 0.7811).
+  - Series means of projected tokens over all 20,130 series: `series_means_d64.npy`, 69 s GPU.
+  - Output: `outputs/lift3d/pca_probe_olinguito_widesweep.json`.
+
+  | representation | dim | probe AUC |
+  |---|---|---|
+  | PCA-128 (floor, reproduces the recorded 0.7832) | 774 | 0.7830 |
+  | **olinguito alone** | 390 | **0.7693 (−0.0137, FAIL)** |
+  | **olinguito + PCA-128 (concat)** | 1,158 | **0.7860 (+0.0030, ≥ floor)** |
+  | full 768-d | 4,614 | 0.7948 |
+
+  - The projection alone erases diagnostic content, as the §10 "known risk" predicted. Concat keeps it.
+- **Gate reading:** (a) pass, (b) mixed (other-study control rises), (c) fails alone and passes as concat. Per the
+  plan, the next step is markhor on `concat(aligned, raw)`, fold 0, lr 3e-3 + a high-side check, laddered vs 0.8417.
+  Awaiting the coordinator's decision because (b) is not clean.
+- **Trainer support ready:** `--olinguito-ckpt PATH --olinguito-mode concat|replace` in `scripts/train_lift3d_folds.py`.
+  - The frozen projection runs on the GPU inside `forward()` before lifting, on per-call copies of the batch items.
+    A first version mutated the items in place and double-projected the init-audit batch; caught by the smoke.
+  - CPU smoke: adapter params 37,248 (= 192-channel tokens), init loss = expectation 0.5139, stage3 grad 0.0198.
+    Defaults unchanged.
+
+**Item 4: `addax` (i) reslice: GEOMETRY BUG FOUND AND FIXED; the first 40-study result is INVALID (15:2x).**
+- The first 40-study run reported cross-plane same-voxel agreement FALLING (fluid FS 0.332 → 0.224, other
+  cross-plane 0.310 → 0.232) and same-plane unchanged. Placement was checked before believing it:
+  - Lifted intensity of original vs resliced slices of the 8 most oblique series (21–25°): corr only 0.27–0.47.
+  - Core test sampling the original and the resliced FLOAT volumes at the same random 3D points: corr 0.38–0.61.
+    So the reslice itself was wrong.
+- **Cause:** `SeriesGeometry.patient_to_index` assumes all slices share one in-plane origin (slices differ only along
+  the normal; the manifest enforces ≤ 0.5 mm in-plane drift). Resliced slice origins were set from each original
+  slice centre, which steps along the OLD normal, so every slice after the first was misplaced in-plane by up to
+  k · gap · sin θ.
+- **Fix:** anchor at the middle slice and keep only the through-plane component along the new normal.
+  - Core test after the fix: corr **0.984 / 0.993 / 0.990**, mean |diff| / mean 0.066–0.074 (double trilinear
+    interpolation).
+  - The untilted reference slots were always correct (token cosine 1.0000).
+- The buggy agreement JSON is kept as `outputs/lift3d/slot_agreement_addax_i_BUGGYGEOM.json` (invalid). The 40-study
+  cache is being rebuilt and the comparison re-run.
+- **Measured on the 40 studies:**
+  - Obliquity: sagittal 0° (the reference plane), coronal median 12.2° (p90 20.5°, max 25.4°), axial median 1.1°
+    (p90 5.2°).
+  - In-plane rotation of the row direction, not captured by the tilt angle: coronal median 11.9°, axial 11.9°.
+- **Full-cache estimate:** 678,385 slices; CPU reslice 0.097 s / slice (1.5 h at 12 processes); GPU encode 454 img/s
+  (0.4 h); 100 GB of PCA-128 tokens (+77 GB if a resliced slice cache is kept); 539 GB free on disk.
+- **CORRECTED 40-study result (15:3x, fixed geometry): addax (i) does NOT raise cross-plane agreement → acceptance
+  FAIL.** `outputs/lift3d/slot_agreement_addax_i.json`
+  - **Placement validated first:** lifted intensity of original vs resliced slices on the 8 most oblique series
+    (21–25°): corr **0.985–0.993** at pixel scale and **0.984–0.995** at token-cell scale. The 18 mm roll control is
+    0.15–0.44.
+  - **Agreement, §10 reference set (40 studies, same selection), mean over pairs, reference → addax (i):**
+
+    | kind | raw same-voxel | centred | 18 mm (centred) | other-study (centred) |
+    |---|---|---|---|---|
+    | different plane, fluid FS | 0.332 → 0.321 | 0.388 → 0.373 | 0.093 → 0.086 | 0.235 → 0.229 |
+    | different plane and sequence | 0.310 → 0.299 | 0.347 → 0.331 | 0.106 → 0.097 | 0.233 → 0.221 |
+    | same plane, fat-sat vs not | 0.710 → 0.706 | 0.731 → 0.726 | 0.177 → 0.174 | 0.440 → 0.441 |
+    | same plane, similar contrast | 0.936 → 0.936 | 0.935 → 0.935 | 0.177 → 0.177 | 0.499 → 0.500 |
+    | ceiling | 0.935 → 0.935 | 0.928 → 0.928 | – | – |
+
+    - All 11 cross-plane pairs move by −0.005 to −0.021 raw. Sagittal pairs are untouched, because sagittal is the
+      reference plane.
+  - **Reading:**
+    - Removing obliquity does not make tokens of the same point agree across planes. In the §10 table the
+      plane-of-cut itself dominates: a sagittal patch and a coronal patch of the same point are different images.
+    - Reslicing costs a little: a second trilinear interpolation adds through-plane blur, and the canonical in-plane
+      axes rotate coronal and axial images by a median 12° from their native orientation.
+    - This measures (i) only. Variant (ii), reslicing every series into all three canonical planes, is the true common
+      cut, at the price of the stripe artefacts §10 warns about. It is the remaining formulation if addax is pursued.
+  - **Recommendation:** do NOT build the full addax (i) cache (≈ 1.4 h CPU + 0.4 h GPU + 100 GB) on this evidence.
+    The code (`scripts/lift3d_addax_reslice.py`, geometry fixed and validated) stays ready for (ii).
+  - Timing on this run: 0.089 s / slice CPU, 500 img/s GPU encode.
+
+**`sitatunga` LAUNCHED (15:32:56, coordinator GO on the mixed olinguito gate): markhor on concat(olinguito, raw
+PCA-128) tokens, fold 0.**
+- **Config diff vs markhor:** `--olinguito-ckpt outputs/lift3d/olinguito/fold0/proj.pt --olinguito-mode concat`.
+  - The frozen projection (fold-0 training studies only) is applied per token on the GPU before lifting; c_tok 64 +
+    128 = 192.
+  - Everything else is markhor: tamaraw, 8³ top-16, lr 3e-3, head ×1, token drop 0.1, slot drop 0.15, jitter ×1,
+    batch 16, 60 epochs, patience off, seed 2026.
+  - Params 3,760,684 (markhor + 12,288 adapter weights). Init loss 0.5039 = expectation.
+- **Stall rule active** (markhor two-epoch form, stage3 ≤ 0.002 at ep14 AND ep15 → seeds 2027 / 2028, ≤ 2
+  restarts), via `outputs/lift3d/queue_sitatunga.sh`.
+  - Caveat: calibrated on 128-d markhor tokens; the ep14/15 values are logged either way.
+- **Ladder:** vs markhor fold 0 = 0.8417 (+0.004). The high-side lr check waits for a gain.
+- **To report at finish:** hard / typical; per-label deltas (menisci / ACL / OA vs diffuse labels); residual
+  correlation with wmil (markhor-cv5 0.856); and whether any gain tracks the same-voxel − other-study gap.
+  - The concat-token agreement row on the same 40 held-out fold-0 studies is running.
+- **Coordinator's reasoning for GO:**
+  - the study-specific margin doubles;
+  - the concat probe passes (0.7860);
+  - a shared anatomy/position prior need not hurt a net that already has grid position;
+  - only the downstream score can settle (b), for ~1.2 h GPU.
+- **Scale concern found after launch (15:3x), flagged to the coordinator; the run is unchanged pending a decision.**
+  - Raw PCA-128 tokens have median L2 norm **32.8** (p10 29.0, p90 39.2; 30,000 tokens from 60 fold-0 series). The
+    olinguito half is unit-norm.
+  - So the projected half is a median **0.09 %** of each concat token's squared norm: per-dim RMS ≈ 0.125 vs ≈ 2.9,
+    about 23× smaller.
+  - The adapter's `Linear(192 → 32)` initialises every input column alike, so the projected dims start out
+    near-silent. AdamW can grow those weights, but sitatunga may behave like markhor with 64 almost-zero inputs, and a
+    null result would then not test olinguito.
+  - The requested concat agreement row confirms it: plain-cosine same-voxel / other-study on the 40 held-out
+    studies is identical to raw to 3 decimals (cross-plane 0.311 / 0.198 and 0.317 / 0.176).
+  - **Ready fix:** `--olinguito-scale s` in the trainer (default 1.0 = the running config). s ≈ 23 equalises per-dim
+    RMS. Relaunch as a new arm only on the coordinator's decision.
+  - A balanced diagnostic row (each half unit-norm) is computing.
+  - Epoch time is 138 s (projection on the GPU plus shared card), so the ETA is ~2.3 h, not 1.2 h.
+- **Coordinator decision: option 1. sitatunga STOPPED at epoch 2 (15:39:59).**
+  - The launcher and trainer tree were stopped by exact argv and verified with ps.
+  - Folder `models/sitatunga/` kept with `NOT_A_RESULT.txt` ("scale-imbalanced, stopped at epoch 2, not a result").
+  - Epoch 1–2 val was 0.5417 / 0.6851 (markhor 0.5377 / 0.6781).
+
+**`tucotuco` LAUNCHED (15:40:43): sitatunga with a balanced concat, `--olinguito-scale 23`.**
+- **Config:** otherwise identical: markhor settings + frozen fold-0 olinguito projection, concat, fold 0, lr 3e-3,
+  seed 2026, 60 epochs, patience off, two-epoch stall rule (seeds 2027 / 2028). Ladder vs markhor fold 0 = 0.8417.
+  Launcher `outputs/lift3d/queue_tucotuco.sh`.
+- **Launch gate PASSED** (logged by the trainer on the first batch, 1.44 M tokens; stored as `olinguito_rms` in
+  `fold0_meta.json`):
+  - per-channel RMS: projected ×23 **2.875**, raw **3.026**, ratio **0.950** (limit 1.5×);
+  - init loss 0.5039 = expectation 0.5039.
+- **New trainer option:** `--olinguito-scale s` (default 1.0) plus the first-batch RMS log / meta field, so any later
+  olinguito run records its input balance.
+- ETA ~2.3 h (≈138 s / epoch on the shared card).
+- **Agreement rows for the concat tokens** (coordinator request: does a gain track the same-voxel − other-study gap?).
+  Same 40 held-out fold-0 six-slot studies, seed 0, raw cosine, same-voxel / other-study / gap. Files:
+  `outputs/lift3d/slot_agreement_f0val40_{raw,olinguito,concat,concatbalanced}.json`
+
+  | kind | raw PCA-128 | olinguito alone | concat as sitatunga saw it (scale 1) | concat, each half unit-norm |
+  |---|---|---|---|---|
+  | different plane and sequence | 0.311 / 0.198 / +0.113 | 0.690 / 0.424 / +0.266 | 0.311 / 0.198 / +0.113 | 0.496 / 0.308 / **+0.188** |
+  | different plane, fluid FS | 0.317 / 0.176 / +0.141 | 0.713 / 0.411 / +0.302 | 0.317 / 0.176 / +0.141 | 0.512 / 0.291 / **+0.220** |
+  | same plane, fat-sat vs not | 0.712 / 0.426 / +0.285 | 0.820 / 0.440 / +0.379 | 0.712 / 0.427 / +0.285 | 0.763 / 0.439 / +0.324 |
+  | same plane, similar contrast | 0.941 / 0.524 / +0.417 | 0.868 / 0.428 / +0.440 | 0.941 / 0.524 / +0.417 | 0.903 / 0.485 / +0.418 |
+
+  - At scale 1 the concat is numerically the raw token (projected half ~0.09 % of the squared norm), which is why
+    sitatunga was stopped.
+  - tucotuco's ×23 scaling (per-channel RMS ratio 0.95) is close to the balanced column: its cross-plane gap is
+    +0.19–0.22, between raw (+0.11–0.14) and olinguito alone (+0.27–0.30).
+  - The balanced column is the reference for "does tucotuco's gain track the gap".
+
+**Item 3: `babirusa` step 1 DONE: every-slice per-patch logits of wmil-mlp-cv5, out of fold (15:00–15:49).**
+- **Dump:** `scripts/lift3d_babirusa_dump.py` → `cache/lift3d_babirusa_logits/fold{0..4}/` (logits.f16 [rows, 24, 24, 12],
+  series.csv, done.npy, meta.json).
+  - Each fold k: the fold-k checkpoint on fold k's VALIDATION studies only, so every study's maps are out of fold.
+    Every slice of every geom_ok series.
+  - Real `StudyNetV2.forward(return_aux=True)` with one series present, ≤ 48-slice chunks, fp32. Chunking is exact: no
+    depth module, no z-smoothing.
+  - Triplets (k−1, k, k+1), reversed for right-knee sagittal (the token-dump convention). Meta via `normalise_meta`
+    over the 2D cache.
+  - Fold 0: 133,909 slices, 1.72 GiB. Runtime per fold: 557 / 646 / 601 / 545 / 512 s (202–264 img/s, shared card).
+- **Eval-path checks, 40 random val studies per fold:**
+
+  | fold | model k6 vs recorded preds (max \|dp\|) | k6 rebuilt from dump vs model k6: mean \|dp\| / max / Spearman |
+  |---|---|---|
+  | 0 | **0.0** | 0.0082 / 0.475 / 0.990 |
+  | 1 | **0.0** | 0.0095 / 0.471 / 0.989 |
+  | 2 | **0.0** | 0.0054 / 0.332 / 0.991 |
+  | 3 | **0.0** | 0.0136 / 0.575 / 0.975 |
+  | 4 | **0.0** | 0.0094 / 0.430 / 0.985 |
+
+  - Checkpoint, meta normalisation and slot mapping are exact on every fold.
+  - The dump-based rebuild uses DICOM-adjacent triplets at the 2D triplet centres. Production takes its k6 triplets
+    from the padded 24-slice band (right-knee sagittal duplicates edge slices), so the rebuild is an approximation.
+    Rank agreement 0.975–0.991, a few large cells. This affects only the check, not the dump.
+- **Step 2 (running):** `scripts/lift3d_babirusa_consensus.py`.
+  - Per study, sigmoid → lift with `lift_study` (same frame and mirror as the 3D arms).
+  - Per label: top-16 mean of the cross-slot mean probability, top-16 of the per-voxel min over ≥ 2 covering slots,
+    cross-slot std at the top voxels, best single-slot top-16. 48 features in total.
+  - Then `gate0_residual.py --view cls` vs the wmil-mlp-cv5 OOF residual with a shuffled control.
+  - Smoke test on 20 studies passed (finite, cons_min ≤ cons_mean ≤ best_slot).
+
+**babirusa Gate #0: PASS (15:51), with a real cross-plane consensus component beyond reading more slices.**
+- **Consensus features:** 4,407 studies × 48 features in 62 s (8 workers).
+  `cache/embeddings/lift3d_babirusa_consensus_{uids.txt,present.npy,cls.npy,features.csv}`
+- **Gate #0**: `gate0_residual.py --view cls`, 5-fold on the frozen report-hash folds, vs the wmil-mlp-cv5 OOF residual
+  (OOF rank 0.8617) with a row-shuffled control. `outputs/gate0/lift3d_babirusa_consensus_cls.json`
+  - Residual R² **+0.0310** (corr +0.180) vs shuffled −0.0039 → **gap +0.0349, PASS**.
+  - Probe AUC on the features alone **0.8746**. Nested-weight blend with wmil **0.8776 (+0.0158)**.
+  - Shuffled control: probe 0.4993, blend −0.0019.
+  - Per-label residual R²: Baker's +0.102, Effusion +0.065, Medial Meniscus +0.059, Medial OA +0.057,
+    Lateral OA +0.036, PF OA +0.034, ACL +0.014, Contusion +0.012, MCL +0.012; Lateral Meniscus −0.002,
+    Synovitis −0.005, Fracture −0.013.
+- **Attribution: consensus vs "more slices"** (the features read every slice, while wmil's eval reads 6 triplets per
+  series from the 24-slice band):
+
+  | readout / feature set | trained? | OOF rank AUC | hard | typical | blend with wmil k6 |
+  |---|---|---|---|---|---|
+  | wmil-mlp-cv5 recorded k6 (production readout) | – | 0.8617 | 0.7049 | 0.8752 | – |
+  | every-slice top-32 → max over series, same logits | no | 0.8592 | **0.7164** | 0.8719 | rank-average **0.8688 (+0.0071)** |
+  | probe on within-plane features only (best slot, 12) | logistic | 0.8672 | – | – | nested +0.0122 |
+  | probe on cross-plane consensus only (mean / min / std across slots, 36) | logistic | **0.8738** | – | – | nested **+0.0159** |
+  | probe on all 48 | logistic | 0.8746 | – | – | nested +0.0158 |
+
+  - Every-slice alone, untrained, is not better than the band k6 readout (−0.0025; hard +0.012, typical −0.003). As a
+    second view it averages to +0.0071, a readout-TTA effect: rank correlation with k6 is 0.873.
+  - **Under the same logistic probe, cross-plane consensus beats within-plane features by +0.0066 AUC**, and residual
+    R² 0.028 vs 0.017. Its wmil blend (+0.0159) beats the untrained every-slice TTA (+0.0071) by ~0.009.
+  - So agreement across planes at the same 3D point carries signal wmil does not use, beyond coverage. The largest
+    gains are on Baker's, Effusion, Medial Meniscus and Medial OA.
+- **Caveats:**
+  - These are stacked features on wmil's own outputs, with LLM-derived labels in the probe. Every study's maps are
+    out of fold (fold-k model on fold-k val), and the probe is fold-aware, so there is no leakage.
+  - This is a diagnostic probe, not a system, and is not registered on the leaderboard.
+  - Deployment would need every-slice wmil inference at test time: ~154 slices per study × 5 fold models vs 6
+    triplets per series today, several times the runtime, which matters for the efficiency track.
+  - Proxy→LB transfer is unknown: it is a readout of the same model (TTA-like), not a new family.
+- **Next formulations (not queued):**
+  - (1) `dhole`, a small 3D CNN on the lifted 12-channel maps. The §10 leakage rule applies: fold-k maps on fold-k
+    TRAINING studies are in-sample, so a clean number needs nested inner folds (~4 fine-tunes per outer fold).
+    Standard OOF stacking may only be run as a screen labelled LEAKY.
+  - (2) Cheaper and clean now: the consensus features as a fold-aware stacking head over wmil. Its OOF is exactly the
+    gate's nested blend, 0.8776.
+  - (3) An every-slice + consensus readout inside the wmil kit, if runtime allows.
+
+**`tenrec` (coordinator item 1, 16:0x): fold-aware stacking head over wmil + babirusa consensus. STACKING DIAGNOSTIC;
+NEEDS every-slice wmil inference at deploy.** `scripts/lift3d_tenrec_stack.py` → `models/tenrec`, `models/tenrec-tta`
+(registered, campaign lift3d), `outputs/lift3d/tenrec_tenrec{,-tta}.json`.
+- **Model:** per label, a logistic regression on [logit of the production OOF for that label, 48 cross-plane
+  consensus features, 6 lifted-slot presence flags] (55 inputs), standardised on the training folds.
+  - Trained out of fold on the frozen report-hash folds.
+  - **C chosen by nested inner leave-one-fold-out CV** over the four training folds, grid 0.001–1. Chosen C = 0.01 in
+    all five outer folds.
+  - All inputs are out of fold: the production OOF, and babirusa maps from the fold-k model on fold-k val only.
+
+  | base OOF | head CV ± sd | head OOF (rank) | hard | typical | base CV / OOF / hard / typical | Δ CV | Δ OOF | Δ hard | Δ typical | folds up |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | wmil-mlp-cv5 (k6) | **0.8777 ± 0.0070** | **0.8773** | 0.7258 | 0.8899 | 0.8620 / 0.8617 / 0.7049 / 0.8752 | **+0.0157** | **+0.0156** | +0.0210 | +0.0147 | 5/5 |
+  | wmil-mlp-cv5-tta (shipped) | **0.8786 ± 0.0068** | **0.8782** | 0.7266 | 0.8908 | 0.8679 / 0.8677 / 0.7121 / 0.8810 | **+0.0106** | **+0.0105** | +0.0144 | +0.0097 | 5/5 |
+
+  - Hard / typical here come from the script's rank pooling; `register_folds.py` reports 0.7222 / 0.8864 (k6) and
+    0.7225 / 0.8870 (TTA) with its own pooling.
+  - **Per fold:** k6 head − k6 = +0.0145 / +0.0200 / +0.0151 / +0.0164 / +0.0124. TTA head − TTA = +0.0103 / +0.0152 /
+    +0.0106 / +0.0099 / +0.0071.
+  - **Per label (k6 base):** ACL +0.021, MCL +0.025, Medial Meniscus +0.009, Lateral Meniscus +0.019, Medial OA +0.015,
+    Lateral OA +0.026, PF OA +0.017, Effusion +0.012, Synovitis +0.007, Baker's +0.015, Contusion +0.006,
+    Fracture +0.016. **All 12 improve.**
+  - **Per label (TTA base):** ACL +0.019, MCL +0.019, Medial Meniscus +0.003, Lateral Meniscus +0.006, Medial OA +0.011,
+    Lateral OA +0.017, PF OA +0.011, Effusion +0.010, Synovitis +0.004, Baker's +0.010, Contusion +0.002,
+    Fracture +0.015. All 12 improve.
+  - The head on TTA gains less than on k6 (+0.0105 vs +0.0156): TTA already captures part of the extra-window variance
+    reduction. The head outcomes are nearly equal (0.8782 vs 0.8773).
+- **Caveats:**
+  - A learned stacker over the same model's outputs, not a new family. Proxy→LB transfer is unknown: it sits between
+    TTA (which transferred) and cross-family blends (four failures).
+  - The LB test is what gates `dhole`.
+  - Deploy requires every-slice wmil inference plus lifting. The deploy-cost study (subsampled slices, T4 runtime vs
+    the 8 h budget) is running.
+
+**tenrec deploy-cost study (coordinator item 2, 16:1x): consensus features from a SUBSET of slices, same dump, no model
+re-run.**
+- **Method:** `lift3d_babirusa_consensus.py --slice-step s | --band-only`. The lift uses a geometry cut to the kept
+  slices, so interpolation spans the gaps as a sparser acquisition would.
+  - Smoke vs full-slice features on 20 studies: corr 0.979 (step 2), 0.941 (band).
+  - tenrec rerun with `--no-write` on each variant, both bases. Log: `outputs/lift3d/tenrec_deploycost.log`.
+
+  | slices used | slices / study (wmil images) | tenrec on k6: OOF / Δ vs 0.8617 / hard Δ | tenrec on TTA: OOF / Δ vs 0.8677 / hard Δ | folds up |
+  |---|---|---|---|---|
+  | every slice | ~154 | **0.8773** / +0.0156 / +0.021 | **0.8782** / +0.0105 / +0.014 | 5/5 |
+  | 24-slice band (unique) | 83.3 | **0.8765** / +0.0148 / +0.021 | 0.8771 / +0.0094 / +0.014 | 5/5 |
+  | every 2nd | 77.7 | 0.8758 / +0.0141 / +0.017 | 0.8768 / +0.0091 / +0.011 | 5/5 |
+  | every 3rd | 52.6 | 0.8744 / +0.0127 / +0.016 | 0.8756 / +0.0079 / +0.012 | 5/5 |
+  | every 4th | 40.1 | 0.8725 / +0.0107 / +0.015 | 0.8747 / +0.0070 / +0.013 | 5/5 |
+
+  - Most of the gain survives subsampling. The band keeps 95 % of the full-slice k6 gain at 54 % of the slices;
+    every 3rd keeps 81 % at 34 %.
+  - Every per-variant head improves all 5 folds.
+- **T4 runtime projection** (1,300 studies, 5 members, 8 h budget). Script
+  `project_tenrec_runtime.py` (session scratchpad) → `outputs/lift3d/tenrec_runtime_projection.json`.
+  - Cost model: members × 23 s ready (measured) + studies × windows × members × **0.163 s**. The 0.163 s is derived from
+    the recorded "window-MIL ×5, no TTA ~1.8 h" (itself a projection, not a measured Kaggle wall-clock).
+  - One window = one triplet position across the study's ~4.57 series.
+  - The consensus pass costs slices / study ÷ 4.57 windows. k6 = 6 windows; shipped TTA = 16.
+
+  | deploy option | windows / study | × today's k6 | projected T4 h | fits 8 h | head OOF |
+  |---|---|---|---|---|---|
+  | k6 alone (wmil ×5) | 6.0 | 1.00 | 1.80 | yes | 0.8617 |
+  | TTA alone (shipped, LB 0.942) | 16.0 | 2.67 | 4.75 | yes | 0.8677 |
+  | k6 + every 4th | 14.8 | 2.46 | 4.38 | yes | 0.8725 |
+  | **k6 + every 3rd** | 17.5 | 2.92 | **5.19** | yes | **0.8744** |
+  | **k6 + every 2nd** | 23.0 | 3.83 | **6.81** | yes | **0.8758** |
+  | **k6 + band** | 24.2 | 4.04 | **7.17** | yes (tight) | **0.8765** |
+  | TTA + every 4th | 24.8 | 4.13 | 7.33 | yes (tight) | 0.8747 |
+  | TTA + every 3rd | 27.5 | 4.58 | 8.14 | no | 0.8756 |
+  | TTA + every 2nd / band / all | 33.0 / 34.2 / 49.7 | 5.5 / 5.7 / 8.3 | 9.75 / 10.12 / 14.68 | no | 0.8768 / 0.8771 / 0.8782 |
+  | k6 + all slices | 39.7 | 6.62 | 11.73 | no | 0.8773 |
+
+  - **The k6-based head dominates the TTA-based one within budget.** k6 + every 3rd (0.8744, 5.2 h) beats shipped TTA
+    (0.8677, 4.75 h) by +0.0067 OOF for ~0.45 h more.
+  - k6 + band (0.8765, 7.2 h) is the most accurate option that fits, but the margin to 8 h is thin given the
+    constant's uncertainty.
+- **Caveats:**
+  1. The window-MIL per-window constant is projected, not measured. Measure one wmil member's Kaggle wall-clock before
+     picking an option near the budget.
+  2. Extra DICOM decode is only roughly modelled: step options read slices outside the band production already
+     decodes. The full-slice case adds ~0.06 h on 4 CPUs, so this is small.
+  3. **Train / deploy mismatch to avoid:** the head was trained on SINGLE-model (out-of-fold) maps. At deploy, compute
+     the features and apply the head PER MEMBER, then average the five members' predictions. Averaging the members'
+     maps first would shift the feature distribution. The cost is the same.
+  4. Efficiency track (+0.001 AUC ≈ 72 s): +0.0067 for +0.45 h (≈ 1,600 s ≈ +0.022 AUC-equivalent) is a loss there.
+     Every option is accuracy-track only.
+  5. LB transfer is untested (stacking on the same model's outputs).
+- **Numbers for the LB test:** candidate k6 + every 3rd (best accuracy per hour) or k6 + band (best accuracy within
+  budget), both vs the shipped TTA 0.942. `dhole` stays unqueued until tenrec's LB is known.
+
+**`tucotuco` fold 0: FINISHED (16:43). Ladder FAIL: 0.8151 vs markhor 0.8417 (−0.0266).** `models/tucotuco` (registered,
+campaign lift3d), `outputs/lift3d/fold0_compare_tucotuco_vs_markhor.json`.
+- **Config:** markhor + frozen fold-0 olinguito projection, `--olinguito-mode concat --olinguito-scale 23` (first-batch
+  per-channel RMS ratio 0.95). Seed 2026, 60 epochs, patience off. Wall time 3,738 s (61.6 s / epoch).
+- **Result:** best **0.8151 @ep52**, last 0.8146. Hard 0.6441, typical 0.8277, clean train 0.8967.
+  - vs markhor fold 0: **−0.0266 overall, hard −0.0559, typical −0.0230**; per-study median −0.0074, 46 % helped.
+  - vs wmil f0: −0.0498.
+- **Per label vs markhor (all negative):** ACL −0.030, **MCL −0.101**, Medial Meniscus −0.022, Lateral Meniscus −0.003,
+  Medial OA −0.028, Lateral OA −0.021, PF OA −0.030, Effusion −0.015, Synovitis −0.028, Baker's −0.011,
+  Contusion −0.006, Fracture −0.025.
+  - The structural labels the alignment targeted (menisci / ACL / OA) do not gain.
+- **Residual correlation with wmil:** 0.871 vs markhor's 0.880, slightly more decorrelated.
+- **Curve (tucotuco / markhor val):**
+
+  | epoch | 5 | 10 | 15 | 20 | 30 | 40 | 52 | 60 |
+  |---|---|---|---|---|---|---|---|---|
+  | tucotuco | 0.717 | 0.729 | 0.756 | 0.762 | 0.790 | 0.809 | **0.815** | 0.815 |
+  | markhor | 0.716 | 0.743 | 0.782 | 0.810 | 0.832 | 0.840 | 0.837 | 0.837 |
+
+  - Train: 0.778 vs 0.822 @ep20, 0.882 vs 0.933 @ep60. Val loss lowest 0.4332 @ep44 (markhor 0.4235 @ep39).
+  - **A slower learner, not overfitting:** it lags from ep10 and never catches up.
+- **nn-forensics:**
+  - init loss = expectation;
+  - logit std at best 1.09 (min 0.68), no collapse;
+  - clip 0, 2 non-finite steps;
+  - stall rule passed at ep14/15 (stage3 0.0031 / 0.0027).
+  - stage3 grad median by epoch: 0.0065 @ep1, 0.0020 @ep5, 0.0025 @ep10, 0.0027 @ep15, 0.0034 @ep20, 0.0074 @ep30,
+    0.014 @ep60. This is low through ep5–20, the slow-escape signature, below markhor f0's 0.0038 @ep14.
+  - **The adapter does use the projected channels:** best.pt column norms 0.65–0.77 for the projected vs 1.18–1.38 for
+    the raw columns (default-init mean 0.24). The projected share of weight energy is 10–15 % (uniform would be 33 %).
+- **Reading:** on fold 0, seed 2026, adding the aligned channels hurts: −0.027, about 6× the one-fold noise, all labels
+  down. Not a kill.
+- **Confounds:**
+  - (1) One seed, with a slow-escape-like trajectory (stage3 low to ep20). The seed-2026 plateau lottery measured on
+    markhor folds 1–3 could explain part of the gap.
+  - (2) The olinguito channels carry the shared anatomy / position component flagged by criterion (b). It may compete
+    with the study-specific raw features and slow learning.
+  - (3) The scale (×23) was set by RMS, not tuned.
+- **Next formulations, not queued:**
+  - (a) **Zero-init the adapter's projected columns.** The net then starts exactly as markhor and only uses the aligned
+    channels if they help. This is the cleanest test of "do they add anything".
+  - (b) A seed-2027 replicate of tucotuco and markhor fold 0, to separate the plateau lottery from the channels.
+  - (c) Retrain olinguito with more / harder type-(b) negatives to fix the other-study rise before using it.
+
+**`dibbler` LAUNCHED (2026-09-14 16:51:53): option (a). tucotuco with the adapter's 64 olinguito columns zero-initialised.**
+Coordinator GO; options (b) and (c) are held until dibbler reports.
+- **Config:**
+  - markhor on concat(olinguito projection ×23, raw PCA-128) tokens: fold 0, lr 3e-3, seed 2026, 60 epochs, patience
+    60 (off), token drop 0.1, slot drop 0.15, jitter 1.0.
+  - Flags: `--olinguito-ckpt outputs/lift3d/olinguito/fold0/proj.pt --olinguito-mode concat --olinguito-scale 23
+    --olinguito-zero-init`.
+  - Stall rule on (markhor two-epoch form: stage3 ≤ 0.002 at ep14 AND ep15 → restart as dibbler-s2 / -s3 with seed
+    2027 / 2028).
+  - Launcher `outputs/lift3d/queue_dibbler.sh`, log `outputs/lift3d/dibbler.log`.
+  - Ladder vs markhor fold 0 0.8417 (+0.004).
+- **Mechanism (`build_net` in `scripts/train_lift3d_folds.py`):**
+  - The net is built with the same CPU RNG state replayed, so every draw equals markhor's.
+  - Adapter weights: the raw-token columns (64: onward) get markhor's; the projected columns (:64) are 0.
+  - The aligned channels therefore contribute nothing at step 0 and only get used if the gradient opens those columns.
+  - New per-epoch curve field `olinguito_weight_share`: the share of adapter weight energy on the projected columns,
+    mean over the 6 slots. It is 0.0 at init; tucotuco sat at 10–15 %.
+- **Fix found while building it:** `load_olinguito` constructed `OlinguitoProj` (random init draws, then overwritten by
+  the checkpoint) inside the first forward. That advanced the global CPU RNG, so from step 1 on the slot-drop draws
+  would have diverged from markhor's. The construction now runs under `torch.random.fork_rng(devices=[])`.
+  - tucotuco ran before this fix. Its trajectory was therefore never draw-for-draw comparable to markhor anyway; its
+    random init already differed because of the wider first layer.
+- **Step-0 identity check: PASS** (CPU fp32, exactly run_fold's order: seeds → build_net → first 16 train studies,
+  eval forward).
+  - Init loss: dibbler 0.5038855 = markhor 0.5038855 = `models/markhor/fold0/meta` 0.5038855 (|d| 0.0).
+  - First-batch logits, max |diff|:
+    - 0.0 with the trainer's init head;
+    - 0.0 with an identical random head (|logit| mean 0.790), so it is not trivially zero-vs-zero;
+    - 0.0 in train mode with slot/token drop on from the same RNG.
+  - Global CPU RNG is identical after the init forward. Parameter count 3,760,684 vs markhor's 3,748,396 (+12,288 zero
+    weights).
+  - Input RMS on the first batch: projected 2.875 vs raw 3.026, ratio 0.95.
+  - GPU run caveat: cuDNN / autocast nondeterminism means the GPU trajectory is not bit-identical to markhor's run
+    beyond step 0. Data order uses its own seeded generator and matches.
+- **Launch gate in the queue:** RMS ratio within 1.5×, init loss = expectation (≤ 1e-4), and init loss = markhor's
+  meta (≤ 1e-6).
+
+**`dibbler` fold 0: FINISHED (17:44). Ladder FAIL: 0.8207 vs markhor 0.8417 (−0.0210); +0.0056 vs tucotuco.**
+`models/dibbler` (registered, campaign lift3d); `outputs/lift3d/fold0_compare_dibbler_vs_markhor.json`,
+`outputs/lift3d/fold0_compare_dibbler_vs_tucotuco.json`.
+- **Result:** best **0.8207 @ep41**, last 0.8181. Hard 0.6436, typical 0.8343, clean train 0.8890. Wall time 3,135 s
+  (52 s / epoch).
+  - The launch gate passed (RMS ratio 0.95, init loss = markhor's to 0.0).
+  - The stall rule passed at ep14 / ep15 (stage3 0.0029 / 0.0032).
+- **vs markhor fold 0:**
+  - −0.0210 overall, hard −0.0565, typical −0.0163.
+  - Per-study median −0.0068, 43.8 % of studies helped. Most helped …53505756 +0.261, …65204905 +0.243; worst hurt
+    …76179812 −0.260, …50901427 −0.237. None of them in the hard cohort.
+  - vs wmil f0: −0.0443.
+- **Per label vs markhor:** only 2 labels up. Up: Contusion +0.005, Lateral Meniscus +0.003. Down: **MCL −0.092**,
+  Baker's −0.037, PF OA −0.030, Medial OA −0.025, ACL −0.022, Effusion −0.021, Lateral OA −0.019, Medial Meniscus
+  −0.005, Synovitis −0.004, Fracture −0.004.
+  - Same pattern as tucotuco, with MCL again the largest loss.
+- **vs tucotuco:** +0.0056 (about 1.3× the one-fold noise of 0.0044), hard −0.0005, per-study median −0.0008, 49 %
+  helped.
+  - Mean per-label prediction Spearman: dibbler~tucotuco 0.809 > dibbler~markhor 0.772 > tucotuco~markhor 0.755.
+- **Residual correlation with wmil:** 0.878 (markhor 0.880, tucotuco 0.871). Prediction Spearman with wmil 0.708.
+- **Curve (val):**
+
+  | epoch | 1 | 5 | 10 | 15 | 20 | 30 | 40 | 50 | 60 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | dibbler | 0.537 | 0.716 | 0.729 | 0.762 | 0.777 | 0.804 | 0.819 | 0.818 | 0.818 |
+  | tucotuco | 0.515 | 0.717 | 0.729 | 0.756 | 0.762 | 0.790 | 0.809 | 0.813 | 0.815 |
+  | markhor | 0.538 | 0.716 | 0.743 | 0.782 | 0.809 | 0.832 | 0.840 | 0.838 | 0.836 |
+
+  - Train: 0.792 vs markhor 0.822 @ep20; 0.898 vs 0.933 @ep60. Val loss lowest 0.4301 @ep39 (markhor 0.4235 @ep39).
+  - Shape: peaked, then flat. A slower learner, not overfitting.
+- **olinguito weight share** (share of adapter weight energy on the projected columns, mean over 6 slots):
+
+  | init | ep1 | ep2 | ep3 | ep5 | ep10 | ep15 | ep20 | ep30 | ep40 | ep60 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | 0 | 0.09 % | 2.9 % | 5.0 % | 7.9 % | 12.1 % | **12.4 %** | 12.2 % | 11.6 % | 11.3 % | 11.2 % |
+
+  - best.pt, per slot: share 9.7–12.8 %; mean column norm 0.64–0.73 for projected vs 1.25–1.37 for raw.
+  - tucotuco best.pt: share 10.4–15.3 %; column norms 0.65–0.77 vs 1.18–1.38.
+- **Reading:**
+  - Starting exactly from markhor did not keep the run on markhor's path. The gradient opened the zero columns to
+    tucotuco's level within 10 epochs, and the run then followed tucotuco: val splits from markhor between ep5 (0.716
+    both) and ep10 (0.729 vs 0.743), the same window in which the share climbs from 8 % to 12 %.
+  - Its predictions end closer to tucotuco's than to markhor's.
+  - So tucotuco's deficit was **not caused by its random init of the projected columns**. The training objective
+    itself moves weight onto the aligned channels, and on fold 0 / seed 2026 that costs ~0.02 (hard ~0.057).
+  - The share sits flat at ~11–12 % from ep10 in both runs, which looks like a stable operating point rather than
+    drift.
+- **Confounds:**
+  - (1) One seed.
+  - (2) The GPU run is not bit-identical to markhor after step 0 (cuDNN / autocast nondeterminism).
+  - (3) markhor's seed-2026 fold-0 run is itself one draw of the plateau lottery: seed 2026 stalled on markhor folds
+    1 and 3 and was slow on fold 2. Both olinguito runs show the slow-escape stage3 signature (dibbler 0.0020 @ep10).
+  - Option (b), a seed-2027 replicate of markhor and dibbler on fold 0, is the test that separates "the channels
+    hurt" from "both olinguito runs lost the lottery".
+- **nn-forensics:**
+  - Step-0 identity PASS (init loss = expectation = markhor).
+  - Logit std at best 1.06 (min 0.68): no collapse.
+  - clip 0; 2 non-finite steps (tucotuco also 2); 0 skipped; 0 non-finite predictions.
+  - Stall rule passed.
+  - Gradient does flow into the projected columns (share 0 → 12 %).
+  - **Not yet run:** an input-shuffle probe on the olinguito half at best.pt (does the net rely on those channels at
+    eval?), and a dose check (scale ×23 vs smaller).
+  - **Not a kill.**
+- **Next formulations (held for the coordinator; (b) and (c) were already listed):**
+  - (b) The seed-2027 replicate pair.
+  - (c) olinguito with harder other-study negatives.
+  - (d) Throttle the channels, not just zero them: lr multiplier ≤ 0.1 or an L2 penalty on the projected columns,
+    or a smaller scale. This tests whether a small use helps where a 12 % use hurts.
+  - (e) Feed olinguito into a later stage (stage2 / stage3 skip) instead of the input adapter, so it cannot displace
+    raw-token features at the first layer.
+
+**Coordinator ~17:5x: every held 3D direction GO** (the verdict stays with the user). GPU lane in order (b) → (d) → (e); (c)
+after (b); CPU lane addax (ii); dhole held until tenrec's LB exists. The (c) plan and a noise-floor note are in
+`NEXT_STEPS_3d_lift.md` (§10 end, and the dibbler lines in §2).
+- **(b) seed replicates, fold 0, seed 2027: LAUNCHED 17:53:33 in parallel.**
+  - `markhor-s2` (markhor recipe) and `dibbler-s2` (dibbler recipe); stall restarts `-s3` / `-s4` at seeds 2028 / 2029.
+  - Launcher `outputs/lift3d/queue_lift3d_arm.sh` (generic: markhor recipe + extra flags, launch gate, two-epoch stall
+    rule).
+  - Both launch gates OK: init loss 0.503886 = markhor meta (|d| 0.0); dibbler-s2 RMS ratio 0.95.
+  - Two in parallel run at 75–89 s / epoch (52 s alone): +22 % throughput, card 12.8 GB, util 65–94 %.
+  - Naming: seed replicates of existing arms keep the `-s2` = seed-2027 convention (`markhor-f2-s2`); they are not new
+    arms.
+  - Purpose: separate "the olinguito channels hurt" from "one lucky markhor draw". dibbler-s2 is judged against
+    markhor-s2.
+- **(d) `linsang` (name checked unused) = dibbler + lr ×0.1 on the adapter's 64 projected columns.**
+  - Flag `--olinguito-col-lr-mult` in `scripts/train_lift3d_folds.py`.
+  - It is not a gradient hook: under Adam a gradient scale cancels. Instead, the columns are snapshotted before each
+    `scaler.step` and blended as `old + 0.1·(new − old)` after it. torch AdamW's update, decoupled decay plus moment
+    step, is linear in lr and the moments never see lr, so this is exactly a per-column lr multiplier. A step skipped
+    by the GradScaler leaves new == old.
+  - **Proof, float64:** 20 AdamW steps (wd 0.02) with full-tensor step + throttle vs an oracle with the projected
+    columns in their own param group at lr×0.1. Max |diff| 2.5e-16 (columns moved 4.9e-3); raw columns 0.0.
+  - In-situ one real step (float32, real batch, perturbed columns): projected update = 0.1 × dibbler's to 7.5e-9, which
+    is float32 roundoff on weights ~0.05. Every other entry is identical (0.0).
+  - **Step-0 identity PASS:**
+    - init loss 0.5038855 = markhor;
+    - first-batch logits max |diff| 0.0 in eval and train mode with an identical random head;
+    - global RNG identical to markhor after build and after the init forward;
+    - olinguito weight share 0; params 3,760,684.
+- **(e) `cuscus` (name checked unused) = late injection at stage2.**
+  - Flag `--olinguito-inject stage2|stage3`; `TamarawNet(late_d, late_stage)` in `src/lift3d/net3d.py`.
+  - The trainer keeps the concat lift; the net splits off the 64 olinguito channels, so token-drop draws match markhor's.
+    The per-slot adapter sees only the 128 raw columns.
+  - The olinguito channels are averaged over present (kept) slots, avg-pooled to 16³, and added to stage2's input
+    through GroupNorm(8, 64) + a zero-init Conv3d(64→96, 1³). The late modules are built under `fork_rng`, so every
+    other weight keeps markhor's draws.
+  - New curve field `olinguito_late_wnorm` (0 at init).
+  - Stage2 was chosen over stage3: 9 mm keeps more of the token-scale alignment than 18 mm. Stage3 is one flag away.
+  - **Step-0 identity PASS:**
+    - init loss 0.5038855 = markhor;
+    - logits max |diff| 0.0 (eval and train mode, random head);
+    - RNG identical after build and after the init forward;
+    - params 3,754,764 (+6,368).
+  - **Wiring checks:** the late conv gets gradient at step 0 (norm 0.150 vs stage2 conv 0.705), and a non-zero late
+    conv changes the logits (max |diff| 0.28).
+- **Regression:** existing `models/markhor` and `models/dibbler` best.pt load strictly into the edited net. Other
+  `TamarawNet` builders (`lift3d_tta_eval.py`, `infer3d.py`) use the defaults, so they are unchanged. Parse rejects
+  `--olinguito-col-lr-mult` without concat/adapter, and `--olinguito-inject` together with `--olinguito-zero-init`.
+- **Queue:** `outputs/lift3d/queue_plan_chain.sh` waits for both (b) queues, then linsang (fold 0, seed 2026), then
+  cuscus (fold 0, seed 2026). Sequential as ordered. Each has a launch gate, the stall rule, and restarts at 2027 / 2028.
+  Ladder vs markhor 0.8417, +0.004.
+- **addax (ii):** reslice every series of the 40 §10 reference studies into all three canonical planes, re-encode, and
+  measure agreement on the common cut. Running on the CPU lane as a separate agent, with the placement validation
+  first and a full-cache estimate.
+
+**PAUSE (coordinator ~18:1x, user on a break):**
+- Only `markhor-s2` and `dibbler-s2` continue (including a stall restart if one fires).
+- The linsang → cuscus chain was stopped before launching anything (ps: no chain process; the two (b) queues and
+  trainers still running).
+- The addax (ii) agent was told to stop and to kill any processes it started.
+- The (d) / (e) code stays as written. It is compiled and passed the checks above; no GPU runs.
+
+**RESUME (2026-09-14 14:45) and FIRST PUBLIC-LB READ ON THE 3D FAMILY (submissions by the coordinator / user).**
+
+| submission | local OOF (rank) | public LB | proxy→LB offset |
+|---|---|---|---|
+| markhor ×5, no TTA | 0.8346 | **0.899** | **+0.064** |
+| markhor ×5 + diag3 TTA | – | **0.899** | TTA gain 0.000 |
+| binturong ×5, no TTA | 0.8658 | 0.939 | +0.073 |
+| binturong ×5 + TTA | – | 0.935 | TTA −0.004 |
+| binturong + markhor blend (w 0.2), no TTA | 0.8717 (OOF blend) | **0.938** | local +0.0059 → LB **−0.001** vs binturong |
+
+- **The 3D-lift family's offset is +0.064.** That is smaller than window-MIL's +0.074 / +0.076 (governing fact #1 holds: the offset is
+  family-specific). So markhor's 0.027–0.031 OOF gap to the 2D systems becomes a ~0.040 LB gap.
+- **TTA on markhor:** diag3 gains nothing on the LB.
+- **The blend did not transfer, the 4th cross-family blend that didn't** (after +0.0054 → −0.012, +0.0081 → 0.000,
+  +0.0109 → +0.001). This is consistent with governing fact #2: model-diversity averaging does not reach the LB,
+  variance reduction does. The residual correlation of 0.864 was not enough.
+- **Plan changes (coordinator):**
+  - **kagu promotion paused, not resumed.** The killed partials `models/kagu-f{1,2,3}` stay for audit.
+  - **zorilla skipped for now** (listed as open).
+  - New order: (1) `scripts/lift3d_slot_agreement.py`; (2) `olinguito` alignment projection; (3) `babirusa` Gate #0;
+    (4) `addax` (i) reslice check with a disk/time estimate; (5) plateau fix option 1 (head-lr warm-up) as a stall
+    test.
+
+**USER PAUSE (2026-09-14 ~09:50): all lift3d work stopped at the user's request (CPU and GPU needed).**
+- **What was stopped:** the coordinator killed every lift3d process: promotion supervisor v4, the zorilla hold waiter,
+  the kagu-f1/f2/f3 trainers and their DataLoader workers, and the GPU guard. These exits are **not crashes**. My
+  watchers were stopped too.
+- **In flight when stopped:**
+  - `kagu-f1`, `kagu-f2`, `kagu-f3` (seed 2026) were killed mid-training at epochs ~38 / ~36 / ~35.
+  - All three had passed the kagu stall rule at ep14+15: train AUC 0.7766/0.7851, 0.7926/0.8010, 0.7610/0.7642.
+    kagu-f3 was the lowest, on the fold where markhor seed 2026 stalled.
+  - Their partial dirs `models/kagu-f{1,2,3}/` are kept as they are for audit (no `fold_done.json`).
+  - The trainer has no mid-fold resume, so on resume **they rerun from scratch**. The supervisor refuses dirs without
+    `fold_done.json`, so move them aside first.
+- **Never started:** `kagu-f4`, and `zorilla` (held until the promotions finish; its earlier 1-min start is in
+  `outputs/lift3d/zorilla_started_early/`).
+- **Complete at pause:**
+  - **`markhor-cv5` merged and packaged:** CV 0.8348 ± 0.0132, OOF 0.8346, hard 0.6583, typical 0.8495; blend with
+    binturong-cv5 w 0.2 +0.0059 / w 0.3 +0.0066 (5/5 folds).
+    - Checkpoints (`models/markhor-cv5/checkpoints.json`): `models/markhor/fold0/best.pt`,
+      `models/markhor-f1-s2/fold1/best.pt`, `models/markhor-f2-s2/fold2/best.pt`, `models/markhor-f3-s2/fold3/best.pt`,
+      `models/markhor-f4/fold4/best.pt`.
+    - Transparency variant `markhor-cv5-f2seed2026`: CV 0.8294.
+  - Stall tests (fold 3, seed 2026): neither hoatzin nor colugo passes (`outputs/lift3d/stalltest_f3_result.json`).
+  - margay (0.8078, probes done) complete. kagu fold 0 (0.8429) complete.
+- **State files to check on resume:**
+  - `outputs/lift3d/promote_state.json`
+  - the hold flag `outputs/lift3d/promote_hold_launches`: removed at 08:40; should not exist
+  - the pause flag `outputs/lift3d/promote_restarts_paused`: never created
+  - `outputs/lift3d/arm_queue.log`
+- **On resume:**
+  1. Move `models/kagu-f{1,2,3}` aside.
+  2. Restart `scripts/lift3d_promote_supervisor.py`. It rebuilds its state from disk and will relaunch kagu f1–f4.
+  3. Relaunch `outputs/lift3d/queue_zorilla_hold.sh <new supervisor pid>`.
+  4. Confirm with the coordinator before starting any GPU work.
+
+Common to both arms: seed 2026, frozen report-hash folds, `load_targets` (LLM v2 labels + gold w=3.0), weighted BCE,
+AdamW 1e-3 OneCycle, wd 0.02, clip 5, batch 16 studies, 60 epochs, patience 10, slot dropout 0.15, token dropout 0.1.
+tamaraw adds rigid grid jitter.
+
+## 2026-09-15/16 — LB results of the tenrec / blend submissions, bontebok-wmil, and the label-definition finding
+
+**LB (submitted 2026-09-15 09:51 local, user request; kernels v1, gated on Kaggle output):**
+- 56248206 wmil ×5 + TTA + markhor ×5 (0.8/0.2, global rank) → **0.942** = 56129528. Fifth cross-family blend with no LB gain (local CV +0.0058).
+- 56248116 tenrec step3 → **0.934** (−0.004 vs wmil ×5 no-TTA 0.938; OOF +0.0127).
+- 56248157 tenrec band → **0.923** (−0.015; OOF +0.0148). Confound, not resolved:
+  - `src/lift3d/infer_tenrec.py:229` stops at TIME_BUDGET and leaves the rest at 0.5.
+  - Band was the most expensive (projected 6.3–7.2 h from an unmeasured T4 constant).
+  - If tenrec would otherwise score ~0.94, 0.923 matches ~2 % of studies left at 0.5 (arithmetic, hypothesis). Step3 would have needed ~50 % slower than projected, so its −0.004 is more likely genuine.
+  - Resolving it needs a Kaggle-T4 timing run.
+- Pattern: stackers / readouts fit on derived-label OOF gain locally and lose on the LB (kNN −0.001, label-noise −0.004, tenrec −0.004).
+
+**bontebok-wmil** (xview campaign, CPU, `scripts/xview_bontebok_wmil.py`):
+- CV 0.8707 vs k6 0.8620; shuffled-geometry control 0.8689.
+- Geometry adds +0.0018 only (5/5 folds). Numbers are in LEADERBOARD. Not submitted.
+- The rest of the xview queue is paused (smoke tests killed on user pause 2026-09-14 23:47).
+
+**Labels: the gap is the definition, not report reading** (research: `NEXT_STEPS_labels.md`; memory `label-definition-mismatch`).
+- **Host post 733343, confirmed verbatim via `kaggle competitions topics show`:**
+  - Image reads by 2 MSK radiologists + adjudicator; borderline = negative.
+  - ACL: high-grade partial or complete (>50 % fibres); mild signal change / degeneration negative.
+  - MCL: high-grade partial or complete ACUTE; low-grade sprains and chronic changes negative.
+  - Meniscus: signal definitely contacting the surface on ≥2 images, or morphologic abnormality.
+  - OA: ≥ ~1 cm with >50 % thickness loss.
+  - Effusion / Baker's: moderate or large.
+  - Synovitis: no threshold.
+  - Contusion: without a fracture line.
+  - Fracture: acute.
+- **The host allows OpenAI and other LLM APIs** for reading reports (733965).
+- **Gold-57 vs published v2 levels:** ACL Y1 0/5, Y2 1/5; MCL Y1 0/6; effusion Y1 13/27; contusion Y2 11/24; synovitis UNK 14/41; fracture UNK 4/26.
+
+**oribi** (`scripts/labels_oribi.py` → `cache/labels_oribi/report_labels_oribi.csv`):
+- **What it is:** v2 target values remapped per finding × level to a Beta-shrunk P(gold+ | level). Prior = v2's value, k = 4; ordinal NO ≤ Y1 ≤ Y2 ≤ Y3 enforced by weighted PAV; confidences and verdicts unchanged.
+- **Label-level AUC cannot judge a per-level remap:**
+  - The full-fit table has the same AUC as v2 on every finding except Lateral OA (0.788 → 0.879 in-sample, from an UNK/NO reorder).
+  - Leave-one-out (0.796) and 5-fold cross-fit (0.830) are biased DOWN, because studies that share a level get anti-ordered when their own label is held out.
+- **Calibration (LOO, conservative):** Brier 0.146 → 0.123, log-loss 0.450 → 0.390. Improvements on ACL / MCL / contusion / OA / Baker's; synovitis and lateral meniscus slightly worse.
+- **Next:** its value is testable only through training (LB probe: full-data wmil ×1 vs 56177732 at 0.935), which needs the GPU.
+
+**Qwen3.8-27B rubric extraction** (user: "the free one with qwen"):
+- An agent is building a local vLLM / llama.cpp extractor. Per finding × report: evidence quote, mention, 5-level certainty, rubric grade, acuity, all with logprob distributions.
+- Prompt developed on non-gold reports and hashed before any gold scoring.
+- Output tables `nilgai` / `duiker` / `certainty_soft` in `cache/labels_qwen38_rubric_v1/`.
+- GPU is shared with the user's 3dgs viewers (~7 GB), with a total cap of ~30.5 GB.
+
+## 2026-09-16 — oribi LB probe: gold-calibrated label VALUES do not transfer (0.934 vs 0.935)
+
+**Design (pre-registered before the run).** One variable: the training label table. `models/oribi-wmil-full` =
+`wmil-mlp-cv5` recipe, `--full-data --swa-start 22 --swa-end 30`, seed 2026, identical to `wmil-full-avg22-30`
+(LB 0.935, 56177732), with `--train-label-table cache/labels_oribi/report_labels_oribi.csv`. Bands fixed in advance:
+> 0.939 clear win · 0.931–0.939 inconclusive · < 0.931 does not transfer.
+
+**Result: LB 0.934 (56264018), −0.001. Inconclusive band ⇒ no gain.**
+- Training 6,726 s, 30 epochs, weight average of epochs 22–30. In-sample fold-0 monitor 0.9417 vs the reference's
+  0.9566 — expected and not a quality signal, because the monitor is scored on the OLD labels while the run trained on
+  the remapped ones (`3378 cells flip at 0.5`, target mean 0.3491 → 0.2749).
+- Package `weights_oribifull` (346 MB, fp.sum −47.1821); CPU path check vs the run's own saved predictions on 40
+  studies PASS; Kaggle gate: fingerprint ok, TTA off, 3 rows, 0 nulls.
+- **Code confound ruled out first:** `scripts/xview_step0_check.py --mode identity` (CPU, 114 checks) — with the xview
+  flags off, both `wmil-mlp-cv5` and `v2-dinobase-frozen6` fold-0 checkpoints load strictly and reproduce 40 recorded
+  predictions (max |Δp| 5.1e-6 / 2.5e-6), and every arm's identity setting gives logits identical to the base (0.0).
+
+**Reading (hypothesis, one seed / one model).** oribi changed only the VALUE attached to each report level, and its
+targets are demonstrably closer to gold (LOO Brier 0.146 → 0.123, log-loss 0.450 → 0.390). The LB did not move. So
+better-calibrated soft targets are not where the label gap costs us; what the rubric changes is **which cells are
+positive** (mild ACL/MCL, small effusion, "not mentioned" synovitis), which only the grade-level extraction (`duiker`)
+can express. This also matches the pattern that every value/weight-level label intervention so far read ≤ 0 on the LB
+(down-weighting −0.004, second-LLM mix −0.001, tenrec stacker −0.004).
+
+**Consequence:** no 5-fold rebuild on oribi (pre-registered rule: rebuild only on a clear win). The Qwen3.8 rubric-grade
+extraction stays the live question; it was blocked at its first GPU run by the permission classifier and needs the user.
+
+## 2026-09-16 — Qwen3.8-27B rubric extraction (`labels_qwen38_rubric_v1`): clean extraction, label-level AUC does NOT beat v2
+
+**What ran.** Local Qwen3.8-27B (`RedHatAI/Qwen3.8-27B-INT4`, W4A16, text-only) under vLLM 0.29.0 in a separate venv
+`/home/babi/llm-env`; nothing left the machine. One report per call, non-thinking, greedy, output pinned by a regex
+grammar. Per finding: verbatim evidence quote → mention → 5-level certainty → rubric grade → acuity, each categorical
+field carrying the renormalised distribution over allowed values read from RAW top-20 logprobs (before the grammar
+mask) at the value's first token. Prompt frozen BEFORE any gold scoring:
+**`3d6c9fef295db61a1f6bbc4013750f454d9e9427d576913300b90c3d0ab976ed`** (p1, schema v1, 10 synthetic multilingual
+few-shots, developed on 36 NON-gold reports). Full pass 4,407 reports, 2,742,344 output tokens, 289.9 min, **0 parse
+failures**, card peak 29,305 MiB under the 30.5 GB shared-card cap. Artifacts in `cache/labels_qwen38_rubric_v1/`
+(`raw.jsonl` 44 MB, `nilgai.csv`, `duiker.csv`, `certainty_soft.csv`, `per_cell_long.parquet`,
+`nilgai_mask_cell_weights.csv`); gold check `outputs/labels/qwen38_rubric_v1_gold_check.json`; rerun commands in
+`NEXT_STEPS_labels.md`.
+
+**Result — macro AUC on the 57 matched gold studies (2,000 paired bootstrap vs published v2 = 0.8700, reproduced):**
+
+| table | macro | Δ vs v2 | 95 % CI | untied-pair AUC (table vs v2) |
+|---|---|---|---|---|
+| certainty_soft | 0.8591 | −0.0109 | [−0.0341, +0.0104] **spans 0** | 0.9237 vs 0.9413 |
+| nilgai | 0.8258 | −0.0442 | [−0.0655, −0.0237] | 0.9587 vs 0.9617 |
+| duiker | 0.7879 | −0.0822 | [−0.1137, −0.0509] | 0.9537 vs 0.9620 |
+
+Diagnostics: soft certainty alone **0.8642**; P(grade ≥ cut-off) alone **0.6873**. κ vs v2 verdicts over all 4,406
+covered reports: nilgai 3-class **0.810**, duiker binary 0.570; worst languages hr 0.640, bg 0.711, tr 0.725.
+
+**Reading (hypothesis; label level only, no model trained on these targets yet).** The extraction itself is sound —
+zero parse failures, raw allowed-value mass 0.9999, and the states are monotone and well calibrated: duiker POS is
+nearly pure (ACL 21/21, PF OA 10/10, Baker's 6/7, Medial Meniscus 23/27), ACL runs INTACT 0/21 → LOW_GRADE 1/6 →
+HIGH_GRADE 3/3 → COMPLETE 14/14, MCL runs INTACT 0/32 → GRADE1 0/5 → GRADE2 7/10 → GRADE3 2/2. Two things explain
+the deficit, and neither is "the reports can't be read":
+1. **Ties, not mis-ranking.** duiker is a hard 0/1 table; on pairs where both tables discriminate it scores 0.9537 vs
+   v2's 0.9620, a 0.008 gap. AUC punishes the ties a binary target creates by construction.
+2. **The rubric cut-off is stricter than the radiologists' own reads, measurably so.** Effusion graded SMALL is
+   **13/22 = 59 % gold-positive** (NONE_OR_PHYSIOLOGIC 1/9), so cutting at "moderate or large" discards real
+   positives; duiker NEG still holds 14/31 gold positives for Effusion, 7/33 PF OA, 5/20 Baker's, 4/18 Fracture.
+   Unmentioned synovitis is **14/41 = 34 %** gold-positive — reproducing the documented figure, and confirming those
+   cells must be masked (`--cell-weights`), never trained as negatives.
+
+**Consequence.** This does not settle the rubric hypothesis: the oribi probe showed label VALUE calibration does not
+transfer, and this test measures label ranking, not what a model trained on these targets scores. What it does give
+is a measured direction. Ranked next steps (user decides): (1) move the effusion cut-off to SMALL and rebuild duiker
+only — no re-extraction needed; (2) **klipspringer** — replace the hard cut with the measured P(gold+ | finding,
+state), LOO-shrunk, which attacks the ties and the calibration gap together and whose counts are already in the
+gold-check JSON; (3) train on `certainty_soft`, which is statistically indistinguishable from v2 at label level while
+still carrying the rubric grades, with the mask applied; (4) only then an LB probe (full-data ×1, 56177732 recipe),
+where |Δ| < 0.004 is inconclusive.
+
+**Caveat.** The dev set contained no high-grade MCL tear, so the positive side of that cut-off was never exercised on
+a real report before the freeze; MCL POS is 9/12 on gold, on n=12.
+
+## 2026-09-16 — Qwen3.8-27B rubric-grade label extraction: complete, and at LABEL level it does not beat v2
+
+**What ran.** Local `RedHatAI/Qwen3.8-27B-INT4` under vLLM 0.29 (separate venv), frozen prompt
+`3d6c9fef295db61a1f6bbc4013750f454d9e9427d576913300b90c3d0ab976ed` (p1/schema v1, 10 synthetic multilingual few-shots,
+developed on 36 NON-gold reports and hashed BEFORE any gold scoring; `--all` refuses on hash drift). All 4,407 reports,
+2,742,344 output tokens, 289.9 min, **0 parse failures**, card peak 29,305 MiB under the 30.5 GB shared cap.
+Per finding it emits evidence quote, mention, 5-level certainty, rubric grade and acuity, each with the renormalised
+top-20 logprob distribution.
+
+**Gold check (57 matched studies, 2,000 paired bootstrap; v2 reproduces its documented 0.8700, so the harness is sound):**
+
+| table | macro AUC | Δ vs v2 | 95 % CI |
+|---|---|---|---|
+| v2 (published) | **0.8700** | — | — |
+| certainty_soft | 0.8591 | −0.0109 | [−0.0341, +0.0104] spans 0 |
+| nilgai | 0.8258 | −0.0442 | [−0.0655, −0.0237] |
+| duiker | 0.7879 | −0.0822 | [−0.1137, −0.0509] |
+
+**The two diagnostics that explain it:** soft certainty ALONE scores 0.8642 (indistinguishable from v2), while
+P(grade ≥ rubric cut-off) ALONE scores **0.6873**. The hedge dimension carries the ranking; the rubric-grade dimension
+does not — because the host's cut-offs are stricter than the annotators' own reads. Measured: effusion SMALL is
+**13/22 = 59 %** gold-positive (NONE_OR_PHYSIOLOGIC 1/9), so cutting at "moderate or large" discards real positives;
+duiker NEG still holds 14/31 Effusion gold positives, 7/33 PF OA, 5/20 Baker's, 4/18 Fracture.
+
+**The extraction itself is well calibrated**, so this is a cut-off problem, not a reading problem: duiker POS is nearly
+pure (ACL 21/21, PF OA 10/10, Med Men 23/27) and the ladders are monotone (ACL INTACT 0/21 → SPRAIN 1/5 → LOW_GRADE 1/6
+→ HIGH_GRADE 3/3 → COMPLETE 14/14; MCL INTACT 0/32 → GRADE1 0/5 → GRADE2 7/10 → GRADE3 2/2). κ vs v2 verdicts over all
+4,406 reports: 0.810 (nilgai 3-class), weakest on hr/bg/tr, the languages leaning on Stoller grade numbers.
+
+**Caveats.** Label-level AUC is not the target metric and structurally penalises a hard 0/1 table via ties (on pairs
+both tables discriminate, duiker 0.9537 vs v2 0.9620). MCL's positive side was never exercised on a real dev report
+before the freeze. 278 cells are hedged POSSIBLE yet carry a cut-off grade (counted positive, grade-driven).
+
+**LB probe started (the arbiter):** `models/certainty_soft-wmil-full`, full-data ×1, 56177732 recipe, only
+`--train-label-table certainty_soft.csv --cell-weights nilgai_mask_cell_weights.csv` changed. Mask verified in the log:
+`12427 cells scaled (12427 to 0) ... kept-study set unchanged`; target mean 0.3491 → 0.1561, 8,225 cells flip at 0.5.
+Reference 0.935 (published labels), oribi 0.934 (value recalibration).
+
+### 2026-09-16 (same day, CPU) — klipspringer: gold-fitted state values do not generalise
+
+`scripts/labels_klipspringer.py`. Keeps the extracted states and changes only the VALUE: state = grade argmax
+(NOT_STATED → certainty bucket `NS_ASSERTED`/`NS_HEDGED`/`NS_NEGATED`; `NOT_MENTIONED` its own state), target =
+`(k·prior + gold_pos)/(k + n)` with k = 4 and **prior = duiker's hard rubric decision** (0.85 at/above the cut-off,
+0.10 below), so the rubric is the prior and gold only moves it. Folds in the effusion finding by measurement rather
+than as a separate table: SMALL lands at 0.52 (13/22 gold-positive) instead of being cut to 0.
+
+| estimate | macro AUC | Δ vs v2 (0.8700) | 95 % CI | untied-pair AUC |
+|---|---|---|---|---|
+| in-sample (fitted on the same 57 gold) | 0.8694 | −0.0007 | [−0.0188, +0.0157] | 0.9382 vs 0.9412 |
+| **5-fold cross-fit (headline)** | **0.7980** | −0.0721 | [−0.0959, −0.0484] | 0.8770 vs 0.9357 |
+| leave-one-out | 0.7672 | −0.1029 | [−0.1289, −0.0774] | 0.8677 vs 0.9340 |
+
+**Reading.** The in-sample number is circular by construction (fitted and scored on the same 57 studies) and is an
+upper bound only. LOO < CV < in-sample reproduces the oribi artifact measured earlier (0.796 / 0.830 / ≈v2): holding a
+study out moves its own state's value against its label and anti-orders everyone sharing that state, so both honest
+estimates are biased down. Even so, the least distorted one (0.798) is below `certainty_soft` (0.8591) and below v2,
+so klipspringer **does not clear the bar** as a probe candidate. The untied-pair column is the diagnostic that matters:
+0.877 for klipspringer CV5 against 0.9537 for duiker — held-out fitted values do not merely tie fewer pairs, they
+actively mis-order them. Cause is sample size, not principle: ~84 free values from 696 gold cells, with most states at
+n = 5–20 (only 27 cells, 3.9 %, sit in states with n ≤ 3). The fit also shows non-monotonicities nothing constrained
+(Fracture OLD_OR_HEALED 0.28 at n=1 vs STRESS 0.44 vs ACUTE 0.65; Baker's RUPTURED 0.49 under MODERATE_OR_LARGE 0.84).
+
+**Consequence.** Two independent results now point the same way: oribi recalibrated label VALUES and the LB did not
+move (0.934 vs 0.935); klipspringer recalibrates them much more richly and does not survive held-out label scoring.
+The value dimension looks exhausted. What is still untested is the STATE dimension — which cells count positive — and
+only a training/LB probe can test it, which is what the `certainty_soft` full-data ×1 run is for. If a calibrated
+variant is still wanted afterwards, the cheap versions are (a) `duiker` with the effusion cut moved to SMALL — one
+threshold informed by one measured number (13/22), versus klipspringer's ~84, and still untested; (b) PAV-enforced
+monotone ladders to remove the inversions above; (c) sharing state values across findings to cut the parameter count.
+
+### 2026-09-16 (CPU) — effusion-cut and PAV variants: both negative, and (a) fails for an exact reason
+
+`scripts/labels_label_variants.py` → `duiker_effsmall.csv`, `duiker_effsmall_cv5_gold.csv`, `klipspringer_pav*.csv`,
+`label_variants_summary.json`. All scored in the same harness (`outputs/labels/qwen38_rubric_v1_gold_check.json`).
+
+| table | macro | Δ vs v2 (0.8700) | 95 % CI | Effusion AUC |
+|---|---|---|---|---|
+| duiker (reference) | 0.7879 | −0.0822 | [−0.1137, −0.0509] | 0.7072 |
+| duiker_effsmall, in-sample | 0.7875 | −0.0825 | [−0.1139, −0.0506] | 0.7027 |
+| duiker_effsmall, cut chosen per fold | 0.7831 | −0.0870 | [−0.1198, −0.0552] | 0.6496 |
+| klipspringer_pav, in-sample | 0.8693 | −0.0007 | [−0.0189, +0.0158] | 0.7410 |
+| **klipspringer_pav, CV5** | **0.8015** | −0.0685 | [−0.0912, −0.0461] | 0.7410 |
+| klipspringer_pav, LOO | 0.7676 | −0.1025 | [−0.1285, −0.0770] | — |
+
+**(a) is dead for a precise reason, and it retires my own recommendation.** Effusion `SMALL` is 13/22 = 59.1 %
+gold-positive; effusion prevalence in gold is 34/57 = 59.6 %. A state whose positive rate equals the base rate carries
+no discriminative information. Promoting it purifies the negative group (31 cells @ 45 % → 9 @ 11 %) while diluting
+the positive group (24 @ 83 % → 46 @ 72 %), and the net rank effect is slightly negative. The threshold-selected
+cross-fit, which prices the single degree of freedom by choosing the cut on training folds, picked the **original
+rubric cut in 4 of 5 folds**. So "SMALL is 59 % positive" was never evidence of a mis-set threshold — it was the
+prevalence, and I over-read it in the previous entry.
+
+**(b) is real but negligible.** Weighted PAV on each finding's ordinal ladder removed every inversion
+(Fracture `OLD_OR_HEALED` 0.28 / `STRESS` 0.44 / `ACUTE` 0.65 now ordered; Baker's likewise) at zero parameter cost,
+and moved the honest estimate by +0.0035 (CV5 0.7980 → 0.8015). Nowhere near v2 or `certainty_soft`.
+
+**Useful decomposition.** The fitted route helps where states are many-valued and well populated, and hurts where the
+fit is degenerate: klipspringer_pav CV5 vs duiker gives Medial OA 0.881/0.798, Baker's 0.888/0.739, PF OA 0.837/0.750,
+ACL 0.982/0.957 — but Synovitis 0.559/0.691, Lateral Meniscus 0.744/0.833, Contusion 0.674/0.774.
+
+**Standing:** `certainty_soft` (0.8591, CI spanning zero vs v2) remains the best table at label level; no hard-cut or
+fitted refinement beat it. Value-dimension work is now three-for-three negative (oribi on the LB, klipspringer and
+these two variants on held-out label scoring). The state dimension is still open and only the running `certainty_soft`
+LB probe tests it. No probe queued for any variant.
+
+## 2026-09-16 — VERDICT: rubric-grade relabelling does NOT transfer. certainty_soft LB 0.892 vs 0.935
+
+**56278159 — `certainty_soft` (Qwen3.8-27B rubric labels), window-MIL ×1 full-data, no TTA: LB 0.892.**
+Reference 56177732, identical recipe and seed on the published labels: **0.935**. Δ **−0.043**, far outside the
+pre-registered "does not transfer" band (< 0.931). Single-variable change: only `--train-label-table` plus the
+mandatory `--cell-weights` mask.
+
+**Run was clean, so the result is about the labels, not the plumbing.** Trained 6,312 s; checkpoint = average of epochs
+22–30; mask verified (`12427 cells scaled (12427 to 0) ... kept-study set unchanged`); packaged 346 MB; CPU path check
+vs the run's own saved predictions on 40 studies max |Δp| 1.51e-5, Spearman 1.000000, PASS; Kaggle gate passed
+(fingerprint ok, TTA off, 3 rows, 0 nulls, not the benchmark).
+
+**The whole label campaign, four independent nulls:**
+
+| intervention | dimension | local | LB |
+|---|---|---|---|
+| oribi (gold-calibrated values) | value | LOO Brier 0.146 → 0.123 | **0.934** vs 0.935 |
+| klipspringer (measured P(gold+ \| state)) | value | CV5 0.7980 vs v2 0.8700 | not probed |
+| duiker_effsmall (effusion cut at SMALL) | value | 0.7831; cross-fit chose the ORIGINAL cut 4/5 folds | not probed |
+| **certainty_soft (rubric grades + certainty)** | **state** | gold 0.8591, CI spans 0 | **0.892** vs 0.935 |
+
+**Reading (hypothesis, one seed / one model).** The extraction itself was good — 0 parse failures, duiker POS nearly
+pure, monotone ladders, κ 0.810 vs v2 — so this is not a reading failure. The rubric's stricter definitions cut the
+training positive mass from a 0.3491 mean to 0.1561, and a model trained on that sparser target ranks the hidden test
+markedly worse. Fewer, purer positives cost more in ranking than the definition alignment gains. The gold check said
+certainty_soft ≈ v2 (CI spanning zero); the LB says −0.043. That gap is itself the lesson: **57 gold studies cannot
+predict LB transfer**, and label-level AUC is not a proxy for trained-model quality.
+
+**Consequence:** the label direction is closed. Production labels (`report_labels_v2` + gold) stay. No 5-fold rebuild.
+The idle GPU should go back to architecture work (the paused xview campaign: tamandua, 7 fold-0 runs, ~12 GPU-h,
+smoke-checked, identity checks 114/114).
+
+## 2026-09-17 — Query-token campaign, first arm: bharal-wmil (anchor × add) fold 0 = 0.8666 vs 0.8649
+
+**Plain:** the anatomically-anchored finding queries, added to window-MIL through a zero-initialised gate, land
++0.0017 above the control on fold 0 — a hair under the +0.002 gate the user set, and inside the fold-0 noise floor,
+so this run alone neither clears nor fails the idea. The mechanism is real, though: permuting the patch coordinates
+at evaluation time (no retraining) costs −0.022, and the learned radii came out exactly as the design predicted
+(tight for ACL / MCL / OA / menisci / Baker's, wide for effusion / synovitis / marrow findings).
+
+**Config:** `scripts/train_v2_folds.py` COMMON (DINOv2-B, last 6 blocks @ 8e-6, lr-new 1e-3, k 4/6, batch 4, 60 ep,
+patience 10, OneCycle, seed 2026, meta 1) + `--window-mil 1 --window-head mlp --window-topk 32 --xv-lq anchor
+--xv-lq-join add`; label set = published `report_labels_v2` + gold (targets identical to the control). Block:
+`src/dualstage/queries.py` (d 256, 4 heads, fp32, no dropout), 305k params; anchors from `FINDING_ANCHORS`,
+σ init 15 / 40 mm. Wall: 5,861 s on a shared card (two lanes for the first 33 min).
+
+**Result:** fold 0 holdout **0.8666 @ep15** (train 0.9172, hard 0.7286, typical 0.8774; last ep25 0.8588); control
+`wmil-mlp-cv5` fold 0 0.8649 → **+0.0017** (gate +0.002; noise floor ≈ 0.002). α at best epoch −0.052 (sign is
+arbitrary: the read-out weights are free). Anchor shifts 0.3–1.4 mm (mean 0.5): the anatomical init was not
+contradicted. σ: ACL 7.3, MCL 8.1, Lat OA 8.9, Lat Men 9.6, PF OA 9.6, Med OA 10.2, Med Men 10.3, Baker's 11.7,
+Synovitis 29.2, Effusion 34.1, Contusion 43.3, Fracture 49.5 mm. Medial/lateral pairs stayed mirror-symmetric to
+< 1 mm. `fold0/anchors.json`, `fold0/shuffle_control.json`, explorer campaign `queries`.
+
+**Controls (eval-time, free):** coordinates permuted within study: 0.8446 / 0.8448 / 0.8452 (3 seeds) →
+**−0.0217**; slots permuted: 0.8666 ×3 → 0.0000. Reading: the block reads location, not sequence identity. Note the
+plain re-score reproduced `preds_val.csv` to 3e-8.
+
+**Next:** `steenbok-wmil` (row D, the same block with the distance bias removed) is running; A − D is the
+attribution. Fold 2 for bharal is worth running if steenbok lands below it, gate or no gate.
+
+### 2026-09-17 — steenbok-wmil (free × add): 0.8641, and the gate never opened
+
+**Plain:** the anchor-free twin of bharal scored 0.8641 (control 0.8649), but its gate α stayed at 0.0004 for the
+whole run — the block never contributed, so this is not a test of "queries without anatomy"; it is the base
+recipe re-run with a slightly perturbed trajectory, which puts the fold-0 noise floor at about 0.001. Bharal's
+α opened to −0.052 under identical conditions: an anchored query has a usable signal from the first steps, so
+its gate gets a consistent gradient; an unanchored one starts as noise and the zero-initialised gate stays shut.
+
+**Config:** as bharal-wmil with `--xv-lq free --xv-lq-join add` (same seed, labels, block, 305k params minus anchors).
+**Result:** fold 0 **0.8641 @ep21** (train 0.9462, hard 0.7425, typical 0.8736; last ep31 0.8544) → −0.0008 vs
+control. Slot-permutation control: 0.8641 ×3, delta 0.0 (inert block). α at best epoch 0.0004; attn_max 0.26.
+Registered, campaign `queries`.
+
+**Consequences:** (1) A − D = +0.0025 cannot be read as "anatomy adds 0.0025": D never engaged. (2) The zero-init
+gate is a trap for arms whose signal is weak at init — the same mechanism the kiang/jerboa res_init 0.1 choice in
+xview avoids. (3) D's real test comes from `wisent-wmil` (replace, no gate) and `kea-wmil` (reweight, β zero-init —
+watch β). Cheap follow-up after the cross: steenbok with `--xv-lq-alpha-init 0.05` (flag to add; breaks step-0
+identity by design, like res_init 0.1).
+
+### 2026-09-17 — tahr-wmil (compartment × add): 0.8673, +0.0024 — first arm over the +0.002 gate
+
+**Plain:** seven anatomical compartment queries (notch, medial, lateral, patellofemoral, posterior, marrow,
+capsule), each finding reading only its compartment through the hand-written table, beat the window-MIL control
+by +0.0024 on fold 0 and lifted the hard cohort by +0.025 over bharal. The block uses the geometry (permuting
+coordinates at eval costs −0.013) and its radii again came out tight for focal compartments and wide for marrow /
+capsule. Gate cleared; next rung is fold 2.
+
+**Config:** as bharal-wmil with `--xv-lq compartment --xv-lq-join add` (7 queries, `COMPARTMENTS` init, table
+`FINDING_COMPARTMENTS`; 12×7×256 masked read-out weights). Seed 2026, published v2 labels + gold.
+**Result:** fold 0 **0.8673 @ep26** (train 0.9649, hard **0.7537**, typical 0.8776; stopped ep36) vs control
+0.8649 → **+0.0024**; vs bharal 0.8666 (+0.0007, inside noise). α −0.062. Anchor shifts 0.2–1.2 mm; σ notch 6.8,
+lateral 7.9, PF 8.4, medial 9.1, posterior 11.0, capsule 32.5, marrow 44.0 mm.
+**Controls:** coords permuted 0.8530 / 0.8528 / 0.8559 → **−0.0134**; slots permuted → +0.0000. Plain re-score
+reproduces preds_val to 3e-8. Registered, campaign `queries`.
+**Reading:** tying findings to compartments (fewer queries, shared anatomy) did at least as well as one anchor
+per finding, with a clearly better tail. Whether the +0.0024 survives fold 2 (control 0.8747) decides promotion.
+
+### 2026-09-17 — dikdik-wmil (series × add): 0.8648 — null; the wmil additive row is complete
+
+**Plain:** per-series queries (one factorised query per finding and sequence, attending within each series in 2D)
+were engaged — the gate opened to −0.060 and the attention is very peaked — and changed nothing: 0.8648 vs the
+control's 0.8649. With all four rows now scored on the window-MIL base under the additive join, the pattern is
+clean: the two rows with 3D anchors sit above the control (+0.0017, +0.0024), the two without sit at or below it.
+
+**Config:** as bharal-wmil with `--xv-lq series --xv-lq-join add`. **Result:** fold 0 **0.8648 @ep33** (train
+0.9752, hard 0.7275, typical 0.8748; ran to ep43 on late gains). α −0.0595, attn_max 0.90. Slot-permutation
+control 0.8637 / 0.8646 / 0.8636 → −0.0009. Registered, campaign `queries`.
+
+**wmil × add row (all vs 0.8649):** A anchor 0.8666 (+0.0017) · B series 0.8648 (−0.0001) · C compartment 0.8673
+(+0.0024 ✓) · D free 0.8641 (−0.0008, gate never opened). Coordinate-shuffle costs: A −0.022, C −0.013.
+
+### 2026-09-17 — bharal-cls (anchor × add, CLS base): 0.8690, +0.0185 — the big one so far
+
+**Plain:** on the plain DINOv2 classifier, the anchored finding queries added 0.0185 on fold 0 — nine times the
+gate — and put the cls base ABOVE every window-MIL run in the campaign. The reading is the same one that made
+window-MIL work: the CLS readout pools away where things are, and a query anchored at the ACL / the medial
+compartment / the patella reads the patch tokens at that place across every series. Permuting the coordinates at
+eval costs −0.029, the largest coordinate dependence measured yet.
+
+**Config:** COMMON + `--window-mil 0 --xv-lq anchor --xv-lq-join add`, seed 2026, published v2 labels + gold.
+**Result:** fold 0 **0.8690 @ep15** (train 0.9272, hard 0.7378, typical 0.8792; stopped ep25) vs
+`v2-dinobase-frozen6` fold 0 0.8505 → **+0.0185**. α −0.070; anchors moved 0.3–1.2 mm; σ ACL 8.6, MCL 8.4,
+PF 8.5, menisci / OA 9.5–9.9, Baker's 11.1, effusion 31.9, synovitis 32.1, contusion 32.0, fracture 42.5 mm.
+**Controls:** coords permuted 0.8388 / 0.8408 / 0.8416 → **−0.0286**; slots permuted → +0.0000. Registered,
+campaign `queries`.
+
+**Caveats:** one fold, one seed; the cls base starts 0.0144 below wmil, so part of the gain is headroom — but
+the absolute 0.8690 exceeds wmil's 0.8649, which headroom alone cannot explain. Fold 2 (control 0.8697) is the
+test; if it holds, the deploy question (header geometry at inference) becomes worth wiring.
+
+### 2026-09-17 — steenbok-cls (free × add, CLS base): 0.8490 — inert block, second noise-floor measurement
+
+**Plain:** same story as steenbok-wmil: without anchors the query starts as noise, the zero-init gate never opens
+(α 0.0007, attention perfectly uniform), and the run is the plain classifier re-trained under a perturbed
+trajectory: 0.8490 vs 0.8505. Together with the wmil twin this puts the fold-0 noise floor at 0.001–0.002 — the
+scale against which bharal-cls's +0.0185 and tahr-wmil's +0.0024 should be read.
+
+**Config:** COMMON + `--window-mil 0 --xv-lq free --xv-lq-join add`. **Result:** fold 0 **0.8490 @ep22** (train
+0.9561, hard 0.7000, typical 0.8610; stopped ep32). Slot control 0.0. Registered, campaign `queries`.
+**Consequence:** the D row is only testable through `wisent` (replace) / `kea` (reweight, watch β), or with a
+non-zero α init — unchanged from the wmil reading.
+
+### 2026-09-17 — tahr-cls (compartment × add, CLS base): 0.8621, +0.0116; per-finding anchors win here
+
+**Plain:** compartment queries on the classifier gained +0.0116 — a large, clean gain — but less than the 12
+per-finding anchors of bharal-cls (0.8690). That flips the window-MIL ordering, where compartments were slightly
+ahead. Reading: window-MIL already localises through top-32 patch pooling, so the coarse 7-place prior suffices;
+the plain classifier has no spatial readout at all, so it benefits from the finer 12-place one.
+
+**Config:** COMMON + `--window-mil 0 --xv-lq compartment --xv-lq-join add`, seed 2026, published v2 labels.
+**Result:** fold 0 **0.8621 @ep16** (train 0.9253, hard 0.7145, typical 0.8753; stopped ep26) vs 0.8505 → **+0.0116**.
+α −0.071; anchors moved 0.6–1.1 mm; σ notch 7.3, PF 8.4, lateral 8.5, medial 9.5, posterior 11.5, capsule 29.9,
+marrow 40.3 mm. **Controls:** coords permuted 0.8387/0.8382/0.8404 → **−0.0230**; slots → 0.0000. Registered.
+
+**Cross-base summary of the additive row (each vs its own control):**
+| row | wmil (ctrl 0.8649) | cls (ctrl 0.8505) |
+|---|---|---|
+| A anchor (12, 3D) | 0.8666 (+0.0017) | **0.8690 (+0.0185)** |
+| C compartment (7, 3D) | **0.8673 (+0.0024)** | 0.8621 (+0.0116) |
+| B series (no coords) | 0.8648 (−0.0001) | — |
+| D free (no anchors) | 0.8641 (−0.0008, inert) | 0.8490 (−0.0015, inert) |
+Coordinate-shuffle cost: wmil −0.013…−0.022, cls −0.023…−0.029. Anchored rows use geometry on both bases; the
+unanchored rows never engage.
+
+**Tooling note:** adding the `xv_lq.anchor_anatomical_mm` buffer mid-campaign (for the random/frozen anchor-init
+controls) made earlier checkpoints unloadable; `scripts/lq_common.load_state_backfilled` restores that one constant
+and still fails loudly on anything else. tahr-cls's control was re-run with it.
+
+### 2026-09-17 — kudu-cls: random anchors do NOT migrate to anatomy (user's question, answered)
+
+**Plain:** the user asked whether the network localises findings without being supervised to. The decisive control
+started the 12 query anchors at random positions (uniform ±35 mm, one shared radius, no focal/diffuse hint) and let
+them train exactly as bharal-cls did. They did not move: 0.08 mm on average over 30 epochs, and their distance to
+the anatomically-correct positions was 38.8 mm at the start and 38.7 mm at the end. The block never engaged
+(α 0.0008, attention max 0.0012 = uniform) and scored 0.8502 against the control's 0.8505.
+
+**Answer:** NO, not with this architecture. The coarse "where" in bharal-cls comes from the anatomy we wrote down
+from host post 733343; the model exploits it (coordinate shuffle −0.0286) but does not rediscover it. Two
+independent arms now show the same failure to bootstrap: `steenbok` (no anchors) and `kudu` (wrong anchors).
+
+**What IS learned without spatial supervision, given the anchors:** the radii (ACL 15 → 8.6 mm, MCL → 8.4,
+Baker's → 11.1 vs effusion → 31.9, fracture → 42.5), which series each finding reads (PF OA 46 % axial, MCL 78 %
+coronal), and the token-level pattern inside a window. Those come from 12 binary study labels alone.
+
+**Config / result:** COMMON + `--window-mil 0 --xv-lq anchor --xv-lq-join add --xv-lq-anchor-init random`, seed
+2026. Fold 0 **0.8502 @ep20** (train 0.9531, hard 0.6818, typical 0.8639). Controls: coords 0.8502 (+4e-7), slots
+0.8502 (0.0). Per-anchor migration in `models/kudu-cls/fold0/anchors.json`. Registered, campaign `queries`.
+
+**Caveat on the mechanism, not the verdict:** a zero-initialised gate cannot open on a signal that starts as noise,
+so this measures "random anchors do not bootstrap under THIS join", not "3D positions are unlearnable in
+principle". A non-zero α init, or the `replace` join (no gate at all), would test the stronger claim. `gaur-cls`
+(anatomical anchors FROZEN) is running next and prices the other side: how much the refinement is worth at all.
+
+### 2026-09-17 — bharal-cls fold 0 on the LB: 0.924, ABOVE the pre-registered band
+
+**Plain:** the anchored-query model beat the like-for-like window-MIL single fold on the real leaderboard, 0.924
+against 0.918, and beat my own pre-registered expectation of 0.915–0.922. That matters more than the margin: I
+predicted the CLS family would give back most of its local gain through a worse proxy→LB offset, and it did not.
+
+**Numbers:** submission 56302512 (duplicate 56302509 — my error, one slot wasted). Local fold-0 holdout 0.8690 →
+LB 0.924, i.e. a **single-fold offset of +0.055**, against window-MIL's single-fold +0.053 (0.8649 → 0.918). So
+the anchored-query readout's +0.0041 local advantage in absolute terms transferred as +0.006, roughly 1:1, rather
+than being eaten by the family offset. This is the first LB measurement of the anchored-query family.
+
+**What it does not yet say:** one fold, one seed. Our production system is still `window-MIL ×5 + TTA` at 0.942,
+and a 5-member anchored-query ensemble is unmeasured. The comparison that matters next is fold 2 (local) and, if
+it holds, ×5 (LB).
+
+**Deploy note:** this is the first submission that computes per-token 3D patient coordinates at inference time.
+The Kaggle log confirms the path worked on the hidden test: fingerprint ok, geometry derived for every present
+series, no fallbacks.
+
+### 2026-09-17 — gaur-cls (frozen anchors): 0.8683 vs bharal-cls 0.8690 — the refinement is worth nothing
+
+**Plain:** freezing the anchors and radii at the hand-written anatomical values, so nothing spatial ever trains,
+scores the same as letting them train: 0.8683 against 0.8690, a gap of 0.0007 inside the noise floor. Combined with
+kudu (random anchors never move and the block stays inert), the mechanism is now fully characterised: **the entire
++0.018 comes from the anatomy we supplied**, not from anything the network works out or refines.
+
+**Config / result:** COMMON + `--window-mil 0 --xv-lq anchor --xv-lq-join add --xv-lq-anchor-init frozen`, seed
+2026. Fold 0 **0.8683 @ep18** (train 0.9380, hard 0.7307, typical 0.8796; stopped ep28). Verified frozen: max
+anchor shift 0.0 mm, σ still exactly 15 / 40 mm. α −0.074, so the gate opens exactly as in bharal-cls.
+
+**The mechanism trio, all on the CLS base, control 0.8505:**
+| arm | anchors | fold 0 | reading |
+|---|---|---|---|
+| `bharal-cls` | anatomical, trainable | 0.8690 | +0.0185, LB 0.924 |
+| `gaur-cls` | anatomical, FROZEN | 0.8683 | refinement worth −0.0007 (noise) |
+| `kudu-cls` | random, trainable | 0.8502 | never moves, block inert, = control |
+| `steenbok-cls` | none | 0.8490 | gate never opens |
+
+**Consequence for the campaign:** the valuable artefact is the anchor TABLE, not the learned parameters. Two
+practical follow-ups, both cheap: (a) ship `frozen` rather than trainable — same score, 36 fewer free parameters
+and no risk of drift; (b) the obvious way to improve the arm is a BETTER TABLE (per-finding anisotropy, a second
+anchor for elongated structures like the MCL), not more capacity. Also note the earlier σ story is now qualified:
+the learned radii (ACL 15 → 8.6 mm) looked like evidence of learned localisation, but freezing σ at the crude
+15 / 40 mm costs nothing — the sharpening was real but not load-bearing.
+
+### 2026-09-18 — bharal-cls ×5: CV 0.8691, the first system to beat window-MIL locally
+
+**Plain:** all five folds of the anchored-query arm are in, and it is ahead of our production architecture on the
+frozen 5-fold split for the first time in the project: CV 0.8691 against window-MIL's 0.8620, OOF 0.8688 against
+0.8617. Every fold is positive against its own control, with a tight spread.
+
+| fold | bharal-cls | control (`v2-dinobase-frozen6`) | delta | best ep |
+|---|---|---|---|---|
+| 0 | 0.8690 | 0.8505 | +0.0185 | 15 |
+| 1 | 0.8587 | 0.8378 | +0.0209 | 22 |
+| 2 | 0.8811 | 0.8697 | +0.0114 | 17 |
+| 3 | 0.8668 | 0.8546 | +0.0122 | 16 |
+| 4 | 0.8700 | 0.8542 | +0.0158 | 21 |
+| **CV** | **0.8691 ± 0.0072** | 0.8534 ± 0.0102 | **+0.0157** | — |
+
+OOF(rank) 0.8688, hard 0.7062 (wmil 0.7027), typical 0.8760 (wmil 0.8720). Seed 2026, published v2 labels,
+`--window-mil 0 --xv-lq anchor --xv-lq-join add`. Merged with `scripts/wmil_merge_folds.py`; registered, campaign
+`queries`.
+
+**What is NOT yet known:** the LB. Fold 0 alone gave 0.924 (offset +0.055) against the window-MIL single fold's
+0.918 (+0.053). If the ×5 offset behaves like the ×1 one, 0.8688 + ~0.055 lands near 0.944 vs window-MIL ×5
+no-TTA 0.938 — but cross-family offsets have mis-ranked us before (five blends), and TTA is refused for anchored
+arms, so 0.942 (wmil ×5 + TTA) is the number to beat overall and it has a tool this arm does not.
+
+**Tooling fix:** `wmil_merge_folds.py` refused the merge because fold 0's record predates the `lq_anchor_init` /
+`lq_anchor_spread_mm` flags added on 2026-09-17. Verified the only difference was those two keys at their defaults,
+then made the guard compare EFFECTIVE configs (missing keys filled from `XviewConfig` defaults, and logged). A fold
+that genuinely used a non-default value is still refused.
+
+### 2026-09-18 — bharal-cls ×5 on the LB: 0.939. Ahead of the like-for-like bar by 0.001, behind the accuracy slot
+
+**Plain:** the 5-member anchored-query ensemble scored 0.939. That edges past window-MIL ×5 no-TTA (0.938) — the
+honest like-for-like comparison, since TTA is refused for anchored arms — but sits below our accuracy slot, which
+is window-MIL ×5 **with** TTA at 0.942. Locally this system was +0.0071 ahead of window-MIL; on the LB that became
++0.001. The local ranking overstated the transfer, for the sixth time in this project.
+
+**The mechanism, measured:** offset = LB − OOF. bharal-cls ×5: 0.939 − 0.8688 = **+0.070**. window-MIL ×5:
+0.938 − 0.8617 = **+0.076**. The anchored-query family's ensemble offset is 0.006 lower, which consumes almost
+exactly the local advantage. Note this contradicts the SINGLE-FOLD reading: there the offsets were +0.055 (bharal)
+vs +0.053 (wmil), i.e. bharal's was slightly *higher*. Offsets are not stable between ×1 and ×5 within a family —
+a new caution for this project, and the reason a ×1 probe cannot license a ×5 expectation.
+
+**Where that leaves the two finals:** unchanged. Accuracy slot stays `window-MIL ×5 + TTA` (0.942); efficiency slot
+stays `window-MIL ×1 full-data` (0.935). bharal ×5 is a genuine third system at 0.939 and, being a different
+family with a different error structure, is the most promising blend partner we have — but every cross-family
+blend so far (5 of 5) failed to transfer, so that has to be measured, not assumed.
+
+**What would actually beat 0.942 from here:** (a) a TTA policy valid under fixed coordinates (shift the anchors
+with the pixels, or restrict TTA to k_eval changes which do not move pixels) — window-MIL gets +0.004 from TTA and
+this arm currently gets nothing; (b) the anchored-query readout on the window-MIL base at ×5 (fold 0 was only
++0.0024 there, so this is the weaker bet); (c) a bharal ⊕ window-MIL blend, measured on OOF first and then probed.
+
+### 2026-09-18 — tahr-cls ×5: CV 0.8678, statistically the same as bharal ×5
+
+**Plain:** the compartment-query twin finished all five folds at CV 0.8678 / OOF 0.8675, against bharal's
+0.8691 / 0.8688. A gap of 0.0013 — inside the noise floor. So at five folds it does not matter whether each
+finding gets its own anchor (12) or shares one of seven compartments; on fold 0 alone bharal looked 0.0069 ahead,
+which was fold-0 noise, not a real ordering. Both beat window-MIL ×5 locally (+0.0058 and +0.0071).
+
+| fold | tahr-cls | bharal-cls | control | tahr delta |
+|---|---|---|---|---|
+| 0 | 0.8621 | 0.8690 | 0.8505 | +0.0116 |
+| 1 | 0.8590 | 0.8587 | 0.8378 | +0.0212 |
+| 2 | 0.8802 | 0.8811 | 0.8697 | +0.0105 |
+| 3 | 0.8682 | 0.8668 | 0.8546 | +0.0136 |
+| 4 | 0.8697 | 0.8700 | 0.8542 | +0.0155 |
+| **CV** | **0.8678 ± 0.0073** | 0.8691 ± 0.0072 | 0.8534 | **+0.0144** |
+
+OOF 0.8675, hard 0.7061 (bharal 0.7062 — identical), typical 0.8748. Registered, campaign `queries`.
+
+**Decision: NOT submitting it.** It is a near-duplicate of a system already measured on the LB at 0.939, and the
+expected difference is under the LB's resolution. A slot is better spent on (a) a TTA policy valid under fixed
+coordinates, or (b) a bharal ⊕ window-MIL blend probe — the two things that could actually pass 0.942. Recommend
+the user decides which; both are cheap.
+
+**Campaign accounting:** the additive row is complete on both bases (8 arms), the mechanism trio is complete
+(kudu / gaur / steenbok), and two ×5 promotions are done. Still unrun: the reweight and replace joins (16 arms,
+`bash outputs/queries/queue_gpu.sh` resumes and skips what is finished).
+
+### 2026-09-18 — OOF blend probe: bharal ×5 ⊕ window-MIL ×5 = +0.0101, the largest local blend gain measured here
+
+**Plain:** rank-averaging the two ×5 systems gains +0.0101 OOF at w=0.4 (0.8789 vs bharal's 0.8688), positive on
+**all five folds and all twelve labels**. That is bigger than any blend we have tried. The catch is that five of
+five previous cross-family blends also gained locally and delivered ≤ 0 on the LB — including one at +0.0109,
+almost exactly this size, which returned +0.001.
+
+**Why this case is arguably different, stated before the probe:** the project rule is "variance reduction
+transfers, model-diversity averaging does not". Every previous blend paired a strong member with a clearly weaker
+one (markhor 0.899 against binturong 0.939; the 3D lift; the frozen probes) — diversity-seeking. Here the members
+are of near-equal standalone strength (LB 0.939 and 0.938, OOF 0.8688 and 0.8617) and their residual correlation is
+**0.866** — high, i.e. the gain is mostly variance reduction rather than new error structure. By our own rule that
+is the kind that transfers. This is a prediction, recorded now so it can be scored either way.
+
+**Numbers** (`outputs/queries/blend_probe.json`, `scripts/lq_blend_probe.py`): sweep peaks flat between w=0.4 and
+w=0.5 (0.8789 / 0.8786), so the weight is not delicately tuned. Per fold at w=0.4: 0.8814 / 0.8673 / 0.8896 /
+0.8761 / 0.8811. Per label, every finding improves; largest MCL +0.0144, Fracture +0.0133, Synovitis +0.0118,
+Lateral OA +0.0113, smallest ACL +0.0029.
+
+**Recommendation:** worth a submission slot — the first blend here whose mechanism is variance reduction rather
+than diversity. Note TTA is refused for the bharal half, so the blend competes against wmil ×5 + TTA 0.942 without
+TTA of its own; the k-only TTA work (item 2) applies to the bharal half and would stack.
+
+### 2026-09-18 — kea-wmil (free × reweight): 0.8655, and a qualification to an earlier conclusion
+
+**Plain:** the anchor-free queries, under the reweight join, reached 0.8655 against the control's 0.8649. Below the
+gate, so not a win — but it is the first unanchored arm whose gate genuinely opened (β −0.227, attention max 0.57,
+against ~0.001 for the additive twins that stayed inert). That qualifies what I wrote after `steenbok` and
+`kudu`: "unanchored queries do nothing" was partly an artefact of the zero-initialised ADDITIVE gate, which cannot
+open on a signal that starts as noise. Given a join that engages, they reach parity. They still do not reach the
+anchored arms (+0.0017 / +0.0024 on this base), so the anatomy prior remains the source of the gain — but the
+mechanism claim is now narrower and more accurate.
+
+**Config / result:** COMMON + `--window-mil 1 --window-head mlp --window-topk 32 --xv-lq free --xv-lq-join
+reweight`, seed 2026. Fold 0 **0.8655 @ep17** (train 0.9223, hard **0.7330**, typical 0.8756; stopped ep27).
+Slot-permutation control −0.0000. Registered, campaign `queries`.
+
+**One number worth remembering:** hard cohort 0.7330 is the best of any window-MIL arm measured (control 0.7027,
+`bharal-wmil` 0.7286, `tenrec` family aside). The overall score is flat but the tail improved, which is the
+opposite profile to the anchored arms. If a blend ever wants a tail-focused member, this is the candidate — and it
+is a reminder that a flat aggregate can hide a real per-cohort change.
+
+### 2026-09-18 — goral-wmil (compartment × reweight): the join decides whether anatomy is usable
+
+**Plain:** anchored compartment queries under the reweight join scored 0.8665 vs 0.8649 — below gate — but the
+informative number is the control: permuting the token coordinates at evaluation costs **0.0007**, essentially
+nothing, where the additive anchored arms lose 0.013–0.029. The block is not idle (β 0.343, attention max 0.60);
+it has simply learned a window weighting that owes nothing to the anatomy we supplied. Together with `kea-wmil`
+(unanchored × reweight, 0.8655) the two reweight arms are within 0.001 of each other and both are geometry-blind.
+
+**Conclusion, which narrows an earlier one:** it is not enough to inject anchors — the JOIN determines whether the
+prior can be exploited. Adding a per-finding logit (additive) uses the anatomy; biasing which windows the MIL pool
+trusts (reweight) does not, presumably because the top-32 pool can reach the same windows by other means and the
+cheaper route wins. The remaining unanchored reweight arms were dropped at this point: `kea` + `goral` already
+answer the question, so the cross was trimmed from 16 remaining arms to 6.
+
+**Config / result:** COMMON + `--window-mil 1 --window-head mlp --window-topk 32 --xv-lq compartment --xv-lq-join
+reweight`, seed 2026. Fold 0 **0.8665 @ep27** (train 0.9596, hard **0.7469**, typical 0.8759; stopped ep37).
+Controls: coords −0.0007, slots −0.0000. σ 11–14 mm focal, 38–49 mm diffuse; anchors moved ≤ 1.16 mm.
+
+**Second observation worth keeping:** both reweight arms have the best hard-cohort numbers of any window-MIL arm
+(0.7469 and 0.7330 vs control 0.7027). Flat overall, better tail — the opposite profile to the anchored additive
+arms. That is a per-cohort effect an aggregate score hides, and the kind of thing that makes a blend member.
+
+## 2026-09-18 — 🥇 BLEND bharal ×5 ⊕ window-MIL ×5 = LB 0.945. New project best, and the prediction held.
+
+**Plain:** the blend scored 0.945, beating our previous best (window-MIL ×5 + TTA, 0.942) by 0.003 and beating
+either member alone by 0.006–0.007. This is the first cross-family blend in the project to transfer at all — the
+previous five gained locally and returned ≤ 0 — and the reason recorded BEFORE the submission is the reason it
+worked.
+
+**The prediction, as written on 2026-09-18 before submitting:** "every previous blend paired a strong member with a
+clearly weaker one (markhor 0.899 with binturong 0.939) — diversity-seeking. Here the members are of near-equal
+standalone strength (LB 0.939 and 0.938) and their residual correlation is 0.866 — high, i.e. the gain is mostly
+variance reduction rather than new error structure. By our own rule that is the kind that transfers." It did.
+
+**Numbers:** OOF 0.8789 → LB 0.945, blend offset **+0.066**. Members: bharal ×5 OOF 0.8688 → 0.939 (+0.070),
+wmil ×5 OOF 0.8617 → 0.938 (+0.076). The local gain of +0.0101 delivered +0.006 on the LB — about 60 % transfer,
+where diversity blends delivered 0–10 %.
+
+**🔴 RULE UPDATED.** The old statement in CLAUDE.md — "model-diversity averaging does not transfer; variance
+reduction does" — was right in substance but had been applied too bluntly as "cross-family blends do not
+transfer" after five failures. The correct rule, now with a positive instance:
+- **Blending two members of NEAR-EQUAL standalone strength transfers** (this: 0.939 ⊕ 0.938 → 0.945, ~60 % of the
+  local gain).
+- **Blending a strong member with a weaker one does not** (markhor 0.899 into 0.939 → 0.938; the frozen probes;
+  the kNN and label-noise stackers).
+- The diagnostic to run before spending a slot is the pair's standalone LB gap, not the OOF gain.
+
+**Consequence for the two finals:** the accuracy slot should move to this blend (0.945) from wmil ×5 + TTA (0.942).
+The efficiency slot is untouched (wmil ×1 full-data, 0.935) — this blend is 10 members and by far our slowest
+submission. **Both slot choices are the user's call.**
+
+**What this makes worth trying next:** the blend's bharal half currently gets no TTA at all (refused for anchored
+arms), while the wmil half's TTA policy was worth +0.004 standalone. The k-only TTA item — no new code needed — now
+stacks on top of a 0.945 rather than a 0.939.
+
+### 2026-09-18 — CNN encoder, the potoroo LR pair: 0.8511 (3e-4) and 0.8496 (1e-3) vs DINOv2 0.8649
+
+**Plain:** an EfficientNet-B3 under the exact window-MIL recipe reaches 0.8511 at its better learning rate, 0.0138
+below DINOv2-base. Running two learning rates was the point — a single one would have measured our LR choice
+rather than CNNs — and they agree: 3e-4 beats 1e-3 by 0.0015, so the deficit is not an LR artefact.
+
+**What this settles that the old baseline could not.** `cv5-12sl-60ep` (efficientnet_b3, CV 0.8424) differed from
+the DINOv2 recipe in four ways at once: 12 slices, lower resolution, pooled-CLS readout, different fine-tune
+regime. Holding everything but the encoder fixed: the modern readout lifts efficientnet_b3 to 0.8511 (+0.0087) and
+DINOv2 still leads by 0.0138. **The readout explained ~39 % of the old 0.02 gap; the encoder explains the rest.**
+The "CNNs are enough on small data" hypothesis is not supported here — at least not for EfficientNet at 10 M
+parameters, and note our DINOv2 runs overfit heavily (train 0.93 vs holdout 0.87) yet still generalise better.
+
+**Numbers:** lr 3e-4 → 0.8511 @ep25 (train 0.9321, hard 0.6809, typical 0.8649); lr 1e-3 → 0.8496
+@ep41 (train 0.9284). Control `wmil-mlp-cv5` fold 0 = 0.8649, hard 0.7027. Both registered,
+campaign `cnn`. Stride-16 tap (441 tokens) so "top-32 windows" stays comparable to DINOv2's 576.
+
+**The half of the acceptance rule that is still unmeasured:** residual correlation. A CNN at 0.851 correlating
+0.65 with bharal/wmil would still be a valuable blend member — that is exactly how the 0.945 blend was built — but
+correlation needs a 5-fold OOF, i.e. 4 more runs (~6 h) on a member that is 0.014 behind. **Decision put to the
+user rather than taken.**
+
+## 2026-09-18 — WEIGHT EMA: +0.0080 on bharal, +0.0059 on the CNN, from one flag
+
+**Plain:** averaging the weights during training — θ_ema(t) = 0.999·θ_ema(t−1) + 0.001·θ(t), shipped instead of the
+live weights — lifted bharal-cls fold 0 from 0.8690 to **0.8770** and the EfficientNet arm from 0.8511 to
+**0.8570**. Same seeds, same splits, one flag. It costs nothing at inference and one extra eval pass per epoch in
+training.
+
+| run | live weights | EMA weights | best | vs no-EMA | EMA won |
+|---|---|---|---|---|---|
+| `bharal-cls-ema` | 0.8648 @ep16 | **0.8770** @ep16 | 0.8770 | **+0.0080** | 23 / 26 epochs, mean +0.0092, max +0.0205 |
+| `potoroo-lr3e4-ema` | 0.8462 @ep28 | **0.8570** @ep28 | 0.8570 | **+0.0059** | 36 / 38 epochs, mean +0.0082, max +0.0157 |
+
+**Both architectures gain by a similar margin**, so this is a general trainer improvement rather than the CNN trick
+it is usually described as. My mid-run reading that it favoured the DINOv2 arm was premature — the CNN's advantage
+started at +0.001 and grew to +0.006 as training went on.
+
+**Implementation, and the three things that make it honest** (`src/dualstage/ema.py`, `--ema-decay`):
+- Buffers are AVERAGED, not copied: for a CNN the BatchNorm running statistics are the model at eval time, and
+  pairing averaged weights with the last step's BN stats can score below either.
+- Warm-up ramp `min(α, (1+t)/(10+t))`, so the accumulator does not spend its first ~1/(1−α) steps dominated by the
+  initialisation.
+- Both weight sets are SCORED every epoch and logged (`holdout_live`, `holdout_ema`, `ema_minus_live`,
+  `ema_selected`); the checkpoint keeps whichever wins. The gain is measured, not assumed.
+
+**Why this matters more than its size:** `bharal-cls` is one half of the 0.945 blend. A +0.008 on that half, if it
+survives 5 folds, is the cheapest available upgrade to our best submission — it competes with nothing and stacks
+with the k-only TTA item that is also still unspent.
+
+**Process note (my error, recorded so it is not repeated):** the first launch of `potoroo-lr3e4-ema` silently ran
+WITHOUT the flag, because I edited `outputs/cnn/queue.sh` while bash was executing it — bash reads a script
+incrementally by byte offset, so the running instance kept the old 4-argument `arm()` and dropped the extra flag.
+It cost ~20 min of GPU and was caught only because the per-epoch EMA diagnostics logged zeros. **Never edit a
+running shell script; copy it first.**
+
+**Next, in order of value:** (1) EMA on `wmil` fold 0 — if it gains there too, both halves of the blend improve;
+(2) 5-fold EMA rebuild of bharal, which would give a new `bharal-cls-cv5` for the blend; (3) k-only TTA, still
+unspent and independent of this.
+
+### 2026-09-18 — argali-wmil confirms it: the reweight join cannot use the anatomy, on either anchored row
+
+**Plain:** per-finding anchored queries under the reweight join scored 0.8614 against the control's 0.8649, and
+permuting the token coordinates at evaluation costs **0.0006** — nothing. `goral-wmil` (compartment row) gave
+−0.0007. Two independent anchored rows, same answer: under reweight the anatomy is inert, while under the additive
+join the same anchors cost 0.013–0.029 when shuffled.
+
+**Why, most likely:** the additive join gives each finding its own logit computed from the anchored attention, so
+the anatomy has a private channel to the output. The reweight join only biases which windows the top-32 pool
+trusts — and that pool can already reach those windows by other means, so the cheaper non-geometric route wins.
+The block is not idle in either case (β 0.229 here, 0.343 for goral, attention max 0.18–0.60).
+
+**Numbers:** fold 0 0.8614 @ep19 (train 0.9346, hard 0.7315, typical 0.8719; stopped ep29). Anchors moved ≤ 1.15 mm,
+σ mean 19.8 mm. Controls: coords −0.0006, slots −0.0000. Registered, campaign `queries`.
+
+**Consistent side-finding:** both reweight arms improve the HARD cohort over the control (0.7315 and 0.7469 vs
+0.7027) while losing on the aggregate. Three arms now show this profile. A tail-focused member is a real thing
+this join produces, even though it is not a better model overall.
+
+### 2026-09-18 — bharal full-data ×1 + EMA: LB 0.937, a new best single member
+
+**Plain:** one model trained on all 4,407 studies, with the weights being an average of the EMA weights over
+epochs 14–22, scored 0.937. That beats window-MIL's equivalent single member (0.935) and sits 0.002 under the
+five-member bharal ensemble (0.939) — so a single model recovered essentially all of the ensemble, at about a
+fifth of the inference cost. It is now the strongest candidate for the efficiency slot.
+
+**Two choices that were made blind and appear to have been right:**
+1. The averaging window 14–22 came from bharal's OWN 5-fold peak epochs [15, 22, 17, 16, 21] (mean 18). Copying
+   wmil's 22–30 (its peaks averaged 26) would have averaged epochs past bharal's peak.
+2. The window averaged the EMA weights rather than the live ones, because a full-data run has no holdout to pick a
+   stopping epoch with, and the fold experiment had measured EMA at +0.0080.
+Neither could be validated before submitting; both are recorded so the next full-data run can reuse or revise them.
+
+**Ensemble recovery, the number worth remembering:** bharal ×1 0.937 / ×5 0.939 = 99.8 %; wmil ×1 0.935 / ×5
+0.938 = 99.7 %. For BOTH families a single full-data member recovers ~99.7 % of the five-member ensemble on the
+LB — which makes the efficiency slot nearly free, and argues that our ×5 ensembles are buying very little.
+
+**Still pending:** 56338895, the identical weights with k-only TTA, which isolates what TTA is worth on an
+anchored arm (wmil's full policy was +0.004).
+
+### 2026-09-19 — k-only TTA on an anchored arm: +0.002, and one member now equals the five-member ensemble
+
+**Plain:** the same full-data weights, submitted twice, differing only in inference policy: 0.937 without TTA,
+**0.939 with k-only TTA**. So the geometrically-valid half of our TTA policy is worth **+0.002** on an anchored
+arm, against +0.004 for wmil's full two-view policy — about half the gain from half the policy, which is what the
+variance-reduction reading predicts and is the cleanest confirmation of it we have.
+
+**The number that changes planning:** bharal full-data ×1 + EMA + k-only TTA = 0.939 = **exactly the 5-member
+bharal ensemble** (0.939), at roughly a fifth of the inference cost. Combined with wmil's ×1 0.935 vs ×5 0.938,
+our five-fold ensembles are now measured as buying 0.000–0.003 on the LB. That is a strong argument for putting a
+single full-data member in the efficiency slot, and a caution against spending ~17 GPU-h rebuilding both ×5
+ensembles with EMA before checking whether ×5 is worth anything at all.
+
+**What is still not isolated:** EMA itself has no clean LB measurement — bharal full-data was only ever run WITH
+it. The available clean test is `bharal-cls-ema` fold 0 (trained, unsubmitted) against 56302512 (same fold, same
+seed, no EMA, LB 0.924).
+
+### 2026-09-19 — wisent-wmil closes the anchor-free question: without anatomy the queries are WORSE
+
+**Plain:** the replace join is the only one with no gate — the query logits ARE the output, so an unanchored query
+block cannot hide behind a closed gate. It scored 0.8570 against the control's 0.8649, i.e. −0.0079.
+
+**The three joins for unanchored queries on the wmil base:**
+| join | fold 0 | vs control | what the gate did |
+|---|---|---|---|
+| additive (`steenbok`) | 0.8641 | −0.0008 | α stayed ~0, block inert |
+| reweight (`kea`) | 0.8655 | +0.0006 | β −0.227, engaged, reached parity |
+| replace (`wisent`) | 0.8570 | **−0.0079** | no gate; forced to carry the prediction |
+
+So the earlier reading — "unanchored queries do nothing" — was too generous. Given freedom they actively hurt.
+The anatomy table is not decoration on a mechanism that would work anyway; it is the thing that makes the query
+block usable. Together with `kudu` (random anchors never move, inert) and `gaur` (frozen anchors cost nothing),
+the mechanism is now fully characterised from three directions.
+
+### 2026-09-19 — EMA does NOT transfer to window-MIL: +0.0004, and the 8.5 h rebuild is cancelled
+
+**Plain:** the gate run came back at 0.8653 against window-MIL's control 0.8649 — a tie inside the
+~0.001–0.002 fold-0 noise floor. EMA is worth +0.0080 on bharal and +0.0059 on EfficientNet, and ~nothing here.
+This is exactly what the fold-0 check was for: it cost 1.7 GPU-h and saved the 8.5 h a wmil ×5 EMA rebuild would
+have taken.
+
+**The mechanism is not broken, it is just not needed:** the EMA weights beat the live weights in 44 of 47
+epochs, mean +0.0055. So weight averaging is doing its job; window-MIL simply has little left to gain
+from it. **Hypothesis, untested:** window-MIL's readout already averages — top-32 of ~2,300 window probabilities
+per series — so the prediction is a mean over many noisy estimates before the loss ever sees it, leaving less
+gradient noise for a weight average to remove. bharal's CLS readout has no such internal averaging.
+
+**One loose end recorded rather than pursued:** the EMA peak came at epoch 37 where the non-EMA run
+peaked at 33, i.e. EMA delays the optimum. A longer horizon (epochs 80–100) is the only variant that could still
+change this verdict, and it is not worth 2 h on current evidence.
+
+**Consequence for the plan:** step 3 shrinks. bharal ×5 EMA proceeds (folds 1–4 running; EMA validated there);
+wmil stays as it is, and the EMA blend will pair bharal-EMA ×5 with the EXISTING wmil ×5.
+
+### 2026-09-19 — the blend+TTA timeout, and the two variants that fit: `blendtta-a` and `blendtta-b`
+
+**Plain:** submission 56341143 came back COMPLETE with no score. It did not fail on correctness — it ran out of
+the 9-hour notebook clock. I turned TTA on for a ten-member blend without multiplying out what that costs, and
+the cost is multiplicative. The fix is not a smaller blend but an uneven triplet budget: spend the TTA on the
+half where it is measured to pay, or spend less of it on both halves.
+
+**The cost model, calibrated on our own completed runs.** One **unit** = one member forwarding one triplet.
+From wmil ×5 + TTA (5 members × 16 triplets = 80 units) finishing in 4.7 h:
+
+| submission | members × triplets | units | projected | outcome |
+|---|---|---|---|---|
+| 56323018 blend, no TTA | 10 × 6 | 60 | 3.5 h | **0.945**, our best |
+| 56341143 blend, TTA both halves | 10 × 16 | 160 | **9.4 h** | **no score — over the 9 h cap** |
+| `blendtta-a` TTA on wmil only | 5×6 + 5×16 | 110 | 6.5 h | pushed 2026-09-19 |
+| `blendtta-b` both halves at k=(6,4) | 10 × 10 | 100 | 5.9 h | pushed 2026-09-19 |
+
+Note the shape of the error: the working blend and the timed-out one differ by one keyword argument, and
+`tta=True` silently raised the bill **2.67×**. Nothing in the code said so. That is now fixed — the per-system
+policy prints its own unit count and projected hours into the Kaggle log before the run spends them.
+
+**Implementation.** `infer_v2.predict_member` takes `tta_views`, an explicit `[(k, transform), …]` list that
+overrides the `tta` flag; `kaggle_v2.predict_systems` takes `tta_by_system`, a per-system mapping of the same.
+The anchored-arm refusal is preserved on the explicit path: a pixel transform against fixed per-token anchors
+still raises rather than scoring a pairing that was never measured.
+
+**What each variant measures**, since two submissions on the same blend should not be two guesses:
+- **A** keeps the *exact* policy that took wmil ×5 from 0.938 to 0.942 standalone, on the wmil half only, and
+  gives bharal a single k=6 view. Everything in it is a measured quantity.
+- **B** halves the triplet budget on both halves to k=(6,4). **k=4 is below the k_eval=6 these members were
+  scored at**, and the measured TTA pair is (10, 6) — so B is genuinely uncertain: fewer triplets per view may
+  cost more than the second view's averaging returns.
+
+Read together they answer whether the TTA gain on this blend lives in the window-MIL half alone. Both were
+dry-run through the shipped code dataset (`scripts/lq_dryrun_kaggle.py --tta-variant a|b`), which now mounts
+several packages and exercises the real `predict_systems` blend path rather than a single system.
+
+### 2026-09-19 — `bharal-cls-ema-cv5`: weight EMA holds on all five folds, and it eats half the blend gain
+
+**Config.** Identical to `bharal-cls-cv5` (anchored query tokens, `--xv-lq anchor --xv-lq-join add`, DINOv2-base
+last 6/12 @ 8e-6, `--window-mil 0`, k_train 4 / k_eval 6, batch 4, 60 ep, patience 10, OneCycle, seed 2026,
+published v2 labels, frozen report-hash split). **One flag added: `--ema-decay 0.999`** with the warm-up ramp.
+Trainer scores live and EMA weights every epoch and keeps whichever wins. Folds 0 / 1–2 / 3–4 trained as
+`bharal-cls-ema`, `-f12`, `-f34`; merged by `wmil_merge_folds.py` (effective-config guard passed).
+
+**Plain:** weight averaging is a real, reliable improvement to the anchored system — five folds out of five, the
+first system here past 0.87 on honest CV. But it does not stack with blending the way two independent gains
+would, because it is the same kind of improvement.
+
+| | control `bharal-cls-cv5` | `bharal-cls-ema-cv5` | delta |
+|---|---|---|---|
+| CV | 0.8691 ± 0.0072 | **0.8749 ± 0.0067** | **+0.0058** |
+| OOF(rank) | 0.8688 | **0.8746** | **+0.0058** |
+| hard (registry) | 0.7062 | 0.7146 | +0.0084 |
+| typical (registry) | 0.8760 | 0.8892 | +0.0132 |
+| per fold | 0.8690 / 0.8587 / 0.8811 / 0.8668 / 0.8700 | 0.8770 / 0.8630 / 0.8836 / 0.8741 / 0.8770 | +0.0080 / +0.0043 / +0.0025 / +0.0073 / +0.0070 |
+
+5/5 folds positive; the spread across folds (0.0025 to 0.0080) is about as wide as the mean effect, so the
+fold-0 +0.0080 that motivated the promotion was the optimistic end. **Cohort caveat:** the tail gain is
+method-sensitive — +0.0084 hard under the registry's rule, +0.0022 if ranks are pooled across folds instead —
+but under both methods it is positive and smaller than the typical-cohort gain. Recorded rather than resolved.
+
+**The blend finding is the more important result.** OOF probe of `bharal-cls-ema-cv5` ⊕ `wmil-mlp-cv5`:
+
+| | without EMA | with EMA |
+|---|---|---|
+| anchored solo | 0.8688 | 0.8746 (+0.0058) |
+| blend at w_wmil=0.4 | 0.8789 | 0.8802 (+0.0013) |
+| **blend gain over solo** | **+0.0101** | **+0.0056** |
+| residual correlation | 0.866 | **0.884** |
+
+**Pre-registered, and it happened.** When the merge chain was armed this morning the note said "EMA smoothing may
+raise the 0.866 residual correlation the 0.945 blend was built on and eat part of its gain". It rose to 0.884
+and the gain roughly halved. **Mechanism:** EMA averages one model's weights over training time; the blend
+averages two models' predictions. Both are variance reduction, so once EMA has removed part of the variance,
+there is less left for the blend to remove. The two are partial substitutes, not independent gains. This is the
+same project rule that decides which blends transfer, now showing up *between* two variance-reduction tools.
+
+**Per label** 11/12 positive, largest Synovitis +0.0103, Lateral OA +0.0077, Fracture +0.0075. **ACL is now
+negative (−0.0024)**: the window-MIL member is much weaker on ACL (0.8419 vs 0.8882), and once the anchored side
+is strong enough, averaging in the weaker member costs more than it reduces.
+
+**Deployment.** Packaged as `bharalemacv5` (`weights_bharalemacv5`, Kaggle dataset
+`dragoshh1984/rsna-knee-bharalemacv5-weights`). Verified: check A, packaged members reproduce `preds_val.csv`
+to 3.0e-8; check B, header-built geometry matches the manifest to 1.5e-5 mm over 435,456 tokens; both dry runs
+through the shipped code dataset OK with all fingerprints. Notebooks `rsna-knee-bharalema` (solo, 30 units ≈
+1.8 h) and `rsna-knee-bharalemablend` (0.6/0.4, 60 units ≈ 3.5 h) pushed 2026-09-19.
+
+**What to expect on the LB, stated before the scores exist.** The anchored family's ×5 offset was +0.070
+(0.8688 → 0.939). At the same offset the EMA solo projects to ~0.945 and the EMA blend to ~0.946. Given that
+the blend's local edge over the solo has shrunk to +0.0056 while costing twice the runtime, **the blend may not
+beat the solo on the LB at all** — which would be the variance-reduction overlap showing up where it counts.
+
+### 2026-09-19 — `oncilla-lr3e4`: ConvNeXt-tiny does not beat EfficientNet-B3 under the modern readout
+
+**Config.** `--backbone cnn:convnext_tiny.fb_in22k_ft_in1k@16 --unfreeze-last 0 --lr-encoder 3e-4 --lr-new 1e-3
+--ema-decay 0.999`, window-MIL readout (`--window-head mlp --window-topk 32`), k_train 4 / k_eval 6, batch 4, 60 ep,
+patience 10, OneCycle, fold 0, seed 2026, published v2 labels. Queue `outputs/cnn/queue_convnext.sh`.
+
+**Plain:** a bigger, more modern CNN pretrained on eleven times more images did worse than the small EfficientNet,
+not better. The encoder axis has not opened up with a better CNN.
+
+| | fold 0 | hard | typical | train@best |
+|---|---|---|---|---|
+| window-MIL control (DINOv2-B) | 0.8649 | — | — | — |
+| `potoroo-lr3e4-ema` (EfficientNet-B3, 10 M, EMA) | 0.8570 | 0.7082 | 0.8676 | 0.944 |
+| **`oncilla-lr3e4` (ConvNeXt-tiny 22k, 28 M, EMA)** | **0.8510** | 0.7107 | 0.8619 | 0.948 |
+
+−0.0060 vs B3 like-for-like (same lr, same EMA, same readout). Hard cohort +0.0025, typical −0.0057, so the loss is
+on the typical studies. EMA did its usual job (won 44/45 epochs; live 0.8420 at the best epoch, so +0.009) — the
+comparison is fair on that axis. Peak at ep35, last 0.8439, train 0.948: clear overfit after ~ep25.
+
+**Correction logged:** a status tick earlier today stated this run had not had weight EMA. It had; the queue sets
+`--ema-decay 0.999` for every arm. The comparison above is therefore EMA vs EMA.
+
+**What it does not yet say.** 3e-4 is EfficientNet's winning rate, not ConvNeXt's; ConvNeXt is AdamW-native and
+normally fine-tuned near 1e-4. `oncilla-lr1e4` is running now and is the fair ConvNeXt number. Only if both rates
+land ≤ 0.857 is "ConvNeXt no better than B3 here" established. Residual correlation stays unmeasurable on one fold.
+
+### 2026-09-19 — `oncilla-lr1e4`: ConvNeXt at its native rate is the best CNN, and lands on the bar
+
+**Config.** As `oncilla-lr3e4`, only `--lr-encoder 1e-4` (ConvNeXt's usual AdamW fine-tune rate). Weight EMA on.
+Fold 0, seed 2026, published v2 labels, window-MIL readout.
+
+**Plain:** lowering the learning rate turned ConvNeXt from the worst CNN into the best one. It now sits exactly on
+the acceptance line — one ten-thousandth under 0.860, which is noise.
+
+| | fold 0 | hard | typical | train@best | best ep |
+|---|---|---|---|---|---|
+| window-MIL control (DINOv2-B) | 0.8649 | — | — | — | — |
+| `potoroo-lr3e4-ema` (EffNet-B3) | 0.8570 | 0.7082 | 0.8676 | 0.944 | 28 |
+| `oncilla-lr3e4` (ConvNeXt-T, 3e-4) | 0.8510 | 0.7107 | 0.8619 | 0.948 | 35 |
+| **`oncilla-lr1e4` (ConvNeXt-T, 1e-4)** | **0.8599** | **0.7191** | 0.8707 | 0.929 | 21 |
+
+- **The learning rate was the whole story this morning:** +0.0089 on the same encoder. The 3e-4 run skipped steps
+  and peaked late at higher train fit; the 1e-4 run peaked at epoch 21 with train only 0.929, so it generalised
+  better at a lower level of fit — the generalisation gap discussed earlier closed partly.
+- **EMA +0.0147 at the best epoch** (live 0.8452), the largest EMA gain measured on any arm.
+- **Best hard cohort of any CNN** (0.7191 vs B3 0.7082), so the gain is not only on easy studies.
+- **Acceptance:** fold-0 0.8599 vs bar 0.860 — a 0.0001 miss is far inside the ~0.002–0.004 single-fold noise.
+  Per project rule a borderline miss is INCONCLUSIVE. The second acceptance number, residual correlation with
+  bharal/wmil < 0.80, cannot be computed on one fold. **This is the first CNN where promoting to 5 folds to read
+  that correlation is justified on the first number.** Decision is the user's.
+- The remaining arms (`tayra` ConvNeXt V2, `colocolo` nano, `grison` CoAtNet) were already moved to 1e-4.
+
+### 2026-09-19 — LB: weight EMA transfers at ~35%; cheap TTA on the blend does not pay
+
+| submission | local | LB | vs |
+|---|---|---|---|
+| 56356652 bharal ×5 + EMA | OOF 0.8746 | **0.941** | bharal ×5 0.939: **+0.002** (local +0.0058) |
+| 56351618 blend + TTA k=(6,4) both halves | — | **0.944** | blend no-TTA 0.945: **−0.001** |
+| 56351610 blend + full TTA on wmil half only | — | pending | — |
+
+- **EMA:** +0.0058 local → +0.002 LB, ~35%. Offset fell +0.070 → +0.066: the LB rewards weight averaging less
+  than our derived-label CV does. The pre-registered ~0.945 projection (same-offset assumption) was 0.004 too high.
+  EMA solo (0.941) stays below the non-EMA blend (0.945).
+- **Cheap TTA:** −0.001, inside noise, and in the direction the pre-registered risk named — views at k=4, below
+  the k_eval=6 the members were scored at. Spending the triplet budget as (6,4) on both halves buys nothing.
+- **Implication for the scheduled EMA blend (23:02):** two effects oppose — EMA adds ~+0.002 LB to the anchored
+  half, but raised member residual correlation 0.866 → 0.884, which halved the blend's local edge. 0.945–0.946 is
+  the plausible range; below 0.945 would mean the overlap dominates on the LB too.
+
+### 2026-09-19 — LB 0.946, NEW BEST: TTA on the window-MIL half only (`[BLEND+TTA-A]`, 56351610)
+
+| blend bharal ×5 ⊕ wmil ×5 (0.6/0.4) | units | LB |
+|---|---|---|
+| no TTA (56323018) | 60 | 0.945 |
+| TTA both halves, full policy (56341143) | 160 | **no score — timed out** |
+| TTA both halves at k=(6,4) (56351618, B) | 100 | 0.944 |
+| **full TTA on the wmil half only (56351610, A)** | 110 | **0.946** |
+
+**A vs B answers the question the pair was built for: the TTA gain on this blend lives in the window-MIL half.**
+Aiming the measured policy at the half that can take a pixel shift gained +0.001; spreading a cheaper, unmeasured
+policy (k=4 below the members' k_eval=6) across both halves lost −0.001. Both are small — a 0.002 spread between
+A and B is near the LB's resolution — but they point the same way as the standalone wmil result (TTA +0.004).
+Took ~7.7 h to score against a 6.5 h projection: the unit model under-predicts by ~15% at this size, which matters
+for anything planned near the 9 h cap.
+
+**Next candidate it implies:** the same policy on the EMA blend (bharal-EMA ×5 single view ⊕ wmil ×5 full TTA),
+110 units. Not built.
+
+### 2026-09-19 — `tayra`: ConvNeXt V2 tiny reaches parity with DINOv2-B on fold 0
+
+**Config.** `--backbone cnn:convnextv2_tiny.fcmae_ft_in22k_in1k@16 --unfreeze-last 0 --lr-encoder 1e-4 --lr-new 1e-3
+--ema-decay 0.999`, window-MIL readout, k_train 4 / k_eval 6, batch 4, 60 ep, patience 10, OneCycle, fold 0, seed 2026,
+published v2 labels. Queue `outputs/cnn/queue_convnext2.sh` (renamed from `margay` after a name collision).
+
+**Plain:** a 28-million-parameter CNN matches the 86-million-parameter DINOv2 on the same readout. That is the
+first evidence in this project for the small-model argument the user raised.
+
+| | fold 0 | hard | typical | params |
+|---|---|---|---|---|
+| window-MIL control, DINOv2-B | 0.8649 | — | — | 86 M |
+| **`tayra`, ConvNeXt V2 tiny** | **0.8644** | 0.7130 | 0.8757 | 28 M |
+| `oncilla-lr1e4`, ConvNeXt V1 tiny | 0.8599 | 0.7191 | 0.8707 | 28 M |
+| `potoroo-lr3e4-ema`, EfficientNet-B3 | 0.8570 | 0.7082 | 0.8676 | 10 M |
+
+- **Pretraining is worth +0.0045 with architecture held fixed** (V2 FCMAE vs V1 supervised) — the first clean
+  pretraining-only comparison the encoder axis has had.
+- EMA +0.0087 at the best epoch (live 0.8557). Best at ep31 with train 0.963, then overfit (last 0.8548).
+- **Hard cohort is NOT better than V1** (0.7130 vs 0.7191): V2's gain is on the typical studies.
+- **Acceptance: number 1 passes clearly (≥ 0.860). Number 2 — residual correlation with bharal/wmil < 0.80 —
+  needs five folds.** A CNN at parity only earns a blend slot if its errors differ from DINOv2's; promotion
+  (~12 GPU-h at 2.5 h/fold) is the user's call.
+
+### 2026-09-19 — `colocolo`: ConvNeXt-nano, the capacity floor — capacity matters
+
+**Config.** `cnn:convnext_nano.in12k_ft_in1k@16`, lr_enc 1e-4, EMA, window-MIL, fold 0, seed 2026, published v2 labels.
+
+**Plain:** halving the network from tiny to nano costs about two hundredths. The small-model argument holds for
+tiny (28 M, which matched DINOv2) but does not extend further down.
+
+Fold 0 **0.8400 @ep34** (hard 0.6696, typical 0.8529) vs ConvNeXt V1 tiny 0.8599 at the same lr and a
+comparable supervised pretraining: **−0.0199**. A status tick earlier read nano as "about even with V1 tiny" at
+epoch 17; that was premature — the gap opened after epoch 20, when tiny kept climbing and nano flattened. EMA
++0.0092 at the best epoch. Caveat: nano's pretraining is ImageNet-12k fine-tuned, V1 tiny's is 22k fine-tuned, so
+this is capacity + a small pretraining difference, not capacity alone. ~2× faster per epoch than tiny.
+
+**CNN lane standing after five encoders (fold 0, control 0.8649):** ConvNeXt V2 tiny 0.8644 > V1 tiny @1e-4 0.8599 >
+EffNet-B3+EMA 0.8570 > V1 tiny @3e-4 0.8510 > nano 0.8400. CoAtNet (`grison`) running.
+
+### 2026-09-19 — `grison`: CoAtNet clears the bar; the CNN lane closes with two arms at parity-range
+
+**Config.** `cnn:coatnet_rmlp_1_rw_224.sw_in1k@16` built with `img_size=336` (only the relative-MLP variant rebuilds
+its position bias for our resolution), lr_enc 1e-4, EMA, window-MIL, fold 0, seed 2026, published v2 labels.
+
+**Result.** Fold 0 **0.8617 @ep34** (hard 0.7211, typical 0.8739), EMA +0.0094 at the best epoch. Past the 0.860 bar;
+−0.0032 vs the DINOv2 control, −0.0027 vs ConvNeXt V2 tiny. Learned fastest early (+0.034 over V2 at ep5), lost the
+lead by ep15, peaked later. Memory: 27.8 GB in full training vs 17.9 GB in the smoke test (EMA copy + eval pass).
+
+**CNN lane final standing (fold 0, control 0.8649):**
+| arm | encoder | params | fold 0 |
+|---|---|---|---|
+| `tayra` | ConvNeXt V2 tiny (FCMAE) | 28 M | **0.8644** |
+| `grison` | CoAtNet-1 rmlp | 41 M | **0.8617** |
+| `oncilla-lr1e4` | ConvNeXt V1 tiny | 28 M | 0.8599 |
+| `potoroo-lr3e4-ema` | EfficientNet-B3 | 10 M | 0.8570 |
+| `oncilla-lr3e4` | ConvNeXt V1 tiny @3e-4 | 28 M | 0.8510 |
+| `colocolo` | ConvNeXt-nano | 15 M | 0.8400 |
+
+Two arms pass acceptance number 1. **Number 2 — residual correlation with bharal/wmil < 0.80 — is unmeasured for
+every CNN** because it needs five folds. Recommended promotion: `tayra` (highest, fastest per epoch among the two).
+Decision is the user's. The queue is empty; the GPU is idle.
+
+### 2026-09-19 — subset-latent rung 0 (probe): subsets drift far, and the loss is mostly NOT linearly recoverable
+
+`scripts/sil_probe.py` on `v2-dinobase-frozen6`, all 5 folds' held-out studies (genuine OOF), studies with ≥3
+series. Exact decomposition (no cross-series attention); exactness gate (re-pooled tokens reproduce the model
+output to 1e-3) passed on every batch. Ranks per fold before pooling. Drift = ‖z_subset − z_full‖ / median distance
+between DIFFERENT studies' full embeddings (same fold model).
+
+| subset rule | n | full | subset | cost | ridge-mapped | recovered | drift med / p90 |
+|---|---|---|---|---|---|---|---|
+| drop COR_FLUID_FS | 4210 | 0.8555 | 0.8388 | **−0.0167** | 0.8408 | 12% | 0.31 / 0.45 |
+| drop AX_FLUID_FS | 4343 | 0.8535 | 0.8376 | **−0.0159** | 0.8415 | 24% | 0.35 / 0.48 |
+| drop SAG_FLUID_FS | 4119 | 0.8544 | 0.8494 | −0.0050 | 0.8492 | ~0 | 0.28 / 0.40 |
+| drop COR_T1 | 2789 | 0.8509 | 0.8467 | −0.0042 | 0.8474 | (noisy) | 0.27 / 0.36 |
+| drop SAG_T1 | 1871 | 0.8485 | 0.8462 | −0.0023 | 0.8474 | (noisy) | 0.29 / 0.41 |
+| drop SAG_FLUID_NOFS | 2722 | 0.8501 | 0.8484 | −0.0017 | 0.8475 | (noisy) | 0.27 / 0.44 |
+| keep 2 random | 4369 | 0.8533 | 0.8136 | **−0.0397** | 0.8075 | **negative** | 0.65 / 0.84 |
+| keep 1 random | 4369 | 0.8533 | 0.7653 | **−0.0880** | 0.7494 | **negative** | **1.08** / 1.45 |
+
+"Recovered" is meaningless where the cost is < ~0.005 (a tiny denominator); marked noisy.
+
+**Plain:**
+1. **The objective would have a lot to teach.** Dropping one important series moves the study embedding about a
+   third of the way to a *different patient*; keeping two series moves it two thirds; a single series lands as
+   far from its own full embedding as another study is. The current model is nowhere near subset-invariant.
+2. **But what is lost is mostly not linearly recoverable from what remains.** A cross-fitted ridge map
+   subset→full wins back at most a quarter of the cost (axial FS), about nothing for the others, and makes the
+   small-subset cases WORSE (overfitting many sparse subset patterns). This is the uniqueness gap the theory
+   predicts: the missing series carry task information the others do not.
+3. The drop-one costs reproduce the gate (COR/AX FS ≈ −0.016) on all five folds rather than fold 0 alone.
+
+**Caveat that limits the negative:** the ridge is fitted on a FROZEN embedding that was never trained to support
+imputation. "Not linearly recoverable from this embedding" is not "absent from the subset's pixels". A student
+trained end-to-end (rung 2) could do better; this probe bounds the *cheap* route only.
+
+**Consequence for rung 2 (`phascogale`).** Distillation toward the full-set teacher will mostly teach the student
+to hedge where information is genuinely missing, not to recover it. Its value, if any, is therefore NOT on
+subsets per se — production feeds every available series — but (a) as a regulariser on the full-set embedding and
+(b) on the studies that are *natively* low-K (38 with 2 series, 391 with 3). Rung 2 must therefore be judged on
+full-set holdout AUC AND stratified by K, and should be designed to leave the full-set path untouched (asymmetric,
+stop-gradient teacher = EMA of the student, CE on sharpened outputs), so it cannot cost the full-input case.
+
+### 2026-09-20 — subset-latent rung 1 `dunnart`: moment pooling is a null (−0.0008)
+
+**Config.** Exact `bharal-cls-ema` fold-0 command + `--series-moments 1`. Zero-init `head_std` on the masked std of
+the per-series tokens; smoke-tested step-0 identity (max |diff| 0.00e+00), gradient reaches the new head,
+single-series spread = sqrt(1e-6). Seed 2026, published v2 labels, frozen split.
+
+**Result.** fold 0 **0.8762 @ep18** vs control **0.8770** = **−0.0008**. Cohorts, both on the SAME fold-0
+holdout (79 hard studies): hard **0.7549 vs 0.7418 = +0.0131**, typical 0.8861 vs 0.8886 = −0.0025.
+(Correction: an earlier draft of this entry compared against 0.7146, which is the FIVE-FOLD merged run's hard
+figure, not the fold-0 control's. The like-for-like control is 0.7418.)
+
+**The interesting part is the split, not the headline.** Overall is a null, but the gain is concentrated on the
+hard cohort (+0.0131) and slightly negative on the typical one. That is the signature you would expect if the
+spread across series helps where the series DISAGREE — which is what a hard study looks like — and is dead weight
+where they agree. On 79 studies this is one fold and well inside noise, so it is a hypothesis to test, not a
+result: the falsifier is the same flag on folds 0 and 2, reporting the hard cohort explicitly.
+
+**Reading.** HeMIS's variance channel is the cheapest thing the subset-latent literature says to beat before
+building anything generative, and here it buys nothing. Two honest caveats: (i) this host already has anchored
+query tokens that cross-attend all series jointly, so the study-level spread may be redundant with information
+the queries already carry — the same flag on a plain CLS host is untested; (ii) one fold, one seed.
+
+**Consequence:** rung 1 does not justify itself. Rung 2 (`phascogale`, subset→full distillation) proceeds because
+it tests a different mechanism, not a different pooling statistic.
+
+### 2026-09-20 — LB 0.945: the EMA blend does NOT beat the plain blend. The overlap is real on the LB too.
+
+| submission | anchored half | LB |
+|---|---|---|
+| 56323018 | bharal ×5 | 0.945 |
+| **56370559** | **bharal-EMA ×5** | **0.945** |
+| 56356652 | bharal-EMA ×5, solo (no blend) | 0.941 |
+| 56351610 | bharal ×5, + full TTA on the wmil half | **0.946** |
+
+**Pre-registered before it scored:** "0.945–0.946 is the plausible range; below 0.945 would mean the overlap
+dominates on the LB too." It landed at 0.945, the bottom of the band.
+
+**What is now established end to end.** Weight EMA is worth +0.0058 locally and +0.002 on the LB **as a single
+system** (0.939 → 0.941). Put that same system into a blend and the gain becomes **zero**. The mechanism was
+measured in advance: EMA raised the members' residual correlation 0.866 → 0.884 and halved the blend's local edge
+(+0.0101 → +0.0056). Weight averaging over training time and prediction averaging over models are the same kind of
+improvement — variance reduction — so they are substitutes, not additive terms.
+
+**Consequence for the two final slots:** the accuracy slot stays 56351610 (0.946). The EMA work pays only where
+the model is shipped ALONE, which is the efficiency slot: bharal-EMA ×5 solo at 0.941 vs bharal ×5 at 0.939, and
+the full-data ×1 + EMA + k-only TTA at 0.939 for ~1/5 the runtime.
+
+### 2026-09-20 — subset-latent rung 2 `phascogale`: +0.0049, the first thing in this campaign that pays
+
+**Config.** Exact `wmil-ema` fold-0 command + `--subset-distill 0.5 --subset-keep-p 0.5 --subset-tau 0.5`.
+Teacher = `ema.module` on the full present mask under no_grad; student = live model on `subset_mask(m, 0.5)`
+(>=1 kept, always strictly smaller when >=2 present). Seed 2026, published v2 labels, frozen split, fold 0.
+
+| | control `wmil-ema` | `phascogale` | delta |
+|---|---|---|---|
+| fold 0 | 0.8653 @ep37 | **0.8702 @ep28** | **+0.0049** |
+| hard | 0.7296 | 0.7323 | +0.0026 |
+| typical | 0.8770 | 0.8807 | +0.0037 |
+| K<=3 series | 0.8544 (n=78) | 0.8661 | +0.0117 |
+| K>=4 series | 0.8664 (n=803) | 0.8704 | +0.0040 |
+
+**Plain:** training the model so that a random subset of a study's series predicts what the full set predicts is
+worth about five thousandths on the FULL-input score. It also gets there nine epochs sooner.
+
+**Two things worth recording beyond the headline.**
+1. **The live weights beat the EMA copy at the best epoch (0.8702 vs 0.8639)** — the reverse of every other run
+   today, where EMA won 28-44 epochs out of ~40. Reading: the distillation term is itself a smoother (the target
+   is an EMA teacher), so it supplies what weight averaging usually supplies, and the two overlap — the same
+   substitution effect measured between EMA and blending.
+2. The stratified rows above are the pre-registered second reading: the redesign predicted the gain should show
+   on natively low-K studies. See the numbers; do not over-read n=78.
+
+**Status: ONE FOLD, ONE SEED. Not a result yet.** Fold 2 queued (never fold 1, which reads ~40% hot). The bar for
+promotion to 5 folds is the project ladder: a gain on fold 2 as well.
+
+### 2026-09-20 — subset distillation, the two-fold verdict: +0.0049 and +0.0011, mean +0.0030
+
+| fold | control (wmil + EMA, same fold) | `phascogale` | delta |
+|---|---|---|---|
+| 0 | 0.8653 | 0.8702 | **+0.0049** |
+| 2 | 0.8806 | 0.8817 | **+0.0011** |
+| mean | | | **+0.0030** |
+
+**Plain:** training the model so a random subset of a study's series predicts what the full set predicts helps on
+both folds it has been tried on, but four times more on one than the other. It is a real, small effect.
+
+**Why fold 2 is smaller, stated as a hypothesis not a fact.** Fold 2 is the easy fold (its window-MIL control is
+~0.015 above fold 0's) and its control was ALSO much stronger in its own right: weight EMA was worth +0.0059 on
+window-MIL fold 2 against +0.0004 on fold 0. Less headroom above a stronger control. The falsifier is fold 3 or 4.
+
+**THE STRATIFIED PREDICTION FAILED ON FOLD 2.** The rung-2 redesign pre-registered that the gain should
+concentrate on studies with few series, and fold 0 delivered exactly that (+0.0117 on K<=3). Fold 2 reverses it:
+
+| | K<=3 | K>=4 |
+|---|---|---|
+| fold 0: control -> phascogale | 0.8544 -> 0.8661 (**+0.0117**, n=78) | 0.8664 -> 0.8704 (+0.0040, n=803) |
+| fold 2: control -> phascogale | 0.8388 -> 0.8256 (**−0.0132**, n=88) | 0.8838 -> 0.8862 (+0.0024, n=849) |
+
+The low-K effect is **+0.0117 on one fold and −0.0132 on the other**, on ~80 studies each — i.e. it is noise, and
+the mechanism story I attached to fold 0 ("it helps where the model is already working from a subset") is NOT
+supported. What survives both folds is the small positive effect on the LARGE-K majority (+0.0040, +0.0024),
+which is the opposite of the pre-registered explanation. Hard cohort is positive on both (fold 2: 0.7055 vs
+0.7014) but small. **Recorded as a failed prediction; the arm's headline gain stands, its explanation does not.**
+
+**Promotion call.** The project ladder says a gain on fold 2 as well promotes to 5 folds, and this qualifies on
+sign. But +0.0011 on the confirming fold is inside the noise this project has measured for single folds
+(~0.002-0.004), so 5 folds (~12 GPU-h) buys a mean whose sign is likely but whose size is uncertain. **Recorded as
+the user's decision, not taken unilaterally.** The cheaper alternative that would sharpen it: fold 3 or 4 first
+(~2.5 h each) to see whether +0.0049 or +0.0011 is the typical case.
+
+### 2026-09-21 — LB 0.946: subset distillation ties our best; the local +0.0024 did not transfer
+
+`phascogale-cv5` (window-MIL + subset distillation) merged at **CV 0.8702** — folds 0.8702 / 0.8554 / 0.8817 /
+0.8707 / 0.8733 — against **0.8620** for the `wmil-mlp-cv5` it replaces. Blended with bharal ×5 at an even
+weight it scored **OOF 0.8813 vs the shipped blend's 0.8789 (+0.0024)**, which is why the chain's gate let it
+through. Submitted as 56410381 with ONE substitution from 56351610 (LB 0.946) so the delta isolates the
+distillation. **Result: 0.946, exactly matching.**
+
+**Reading, and it is not a failure of the method.** The per-fold effect was real and measured against matched
+controls (+0.0049 fold 0, +0.0011 fold 2). It simply shrank at every stage: ~+0.003 per-fold → +0.0024 in the
+blend → 0.000 on the LB. This family transfers about a third to a half of a local gain, and a third of 0.0024
+is below the leaderboard's resolution. **The honest conclusion is that the method works and the effect is too
+small to buy a leaderboard place, not that the mechanism is wrong.**
+
+**What this rules out:** spending further submissions on refinements of this size. To move 0.946 we need a
+change worth ≥0.01 locally, not ≥0.003. The two candidates that could clear that bar are the decorrelated
+text-aligned latent (+0.021 local blend, 0/5 precedent for diversity blends) and a genuinely stronger member.
+
+### 2026-09-21 — `tayra-cv5`: the CNN reaches parity and fails the decorrelation test. The encoder axis closes.
+
+**Config.** ConvNeXt V2 tiny (FCMAE, 22k ft), stride-16 tap, full fine-tune @ lr_enc 1e-4, weight EMA 0.999,
+window-MIL readout, k_train 4 / k_eval 6, batch 4, 60 ep, patience 10, OneCycle, seed 2026, published v2 labels,
+frozen report-hash split. Folds 0.8644 / 0.8493 / 0.8776 / 0.8572 / 0.8641.
+
+| | CV / OOF | corr vs bharal | corr vs wmil | best blend |
+|---|---|---|---|---|
+| `tayra-cv5` (28 M CNN) | 0.8625 / **0.8622** | **0.872** | **0.886** | 0.8787 w/ bharal |
+| `wmil-mlp-cv5` (86 M ViT) | – / 0.8617 | 0.866 | – | shipped blend 0.8789 |
+| text-aligned latent (label-free) | 0.8276 | 0.768 | **0.749** | +0.021 local |
+
+**Acceptance, both numbers: (1) CV 0.8622 ≥ the 0.860 bar — PASSED, and at parity with a model 3× its size.
+(2) residual correlation 0.872 / 0.886, bar < 0.80 — FAILED, decisively.** Its blend with bharal (0.8787) does
+not even reach the blend we already ship (0.8789).
+
+**This closes the question the CNN campaign was opened for.** Five encoders were tried (EfficientNet-B3,
+ConvNeXt V1/V2 tiny, ConvNeXt-nano, CoAtNet). The best reaches parity; none is decorrelated. **Architecture
+family, pretraining corpus and parameter count do not buy independent errors on this task** — every model that
+is trained on the same labels with the same readout converges on the same mistakes. The only thing that HAS
+produced a decorrelated member is changing the training signal itself: the label-free latent supervised by the
+radiologist's report correlates at 0.749 while scoring 0.035 lower.
+
+**Merge-guard fix required to get here:** `tayra` fold 0 predates `--series-moments` / `--subset-distill`, so
+those keys were absent from its record while folds 1-4 carried them at their off values, and the guard compared
+raw records rather than effective configs. Extended `_fill_top_level_defaults` alongside the existing
+`_fill_xview_defaults`. A fold that genuinely used a non-default value is still refused.
+
+### 2026-09-21 — LB 0.912: the decorrelated member FAILS, and the rule is now about OFFSET, not diversity
+
+| | local | LB | implied offset |
+|---|---|---|---|
+| shipped blend (bharal ⊕ wmil + TTA) | 0.8789 | **0.946** | +0.067 |
+| bharal ⊕ phascogale | 0.8813 | 0.946 | +0.065 |
+| **bharal ⊕ antechinus (0.35)** | **0.8932** | **0.912** | **+0.019** |
+
+**This was the cleanest test of the diversity rule we could construct and it failed hardest.** The member was
+genuinely decorrelated (0.747–0.755 against both production systems, where five different CNN encoders all
+landed at 0.87+, i.e. no more independent than our own two systems are from each other). The weight was fitted
+fold-honestly. The strength gap was the narrowest of any cross-family blend we have tried (0.8505 vs 0.8688,
+against the 0.899-vs-0.939 gaps of the five earlier failures). It lost **0.034**.
+
+**The mechanism, and it re-reads the whole history.** Our local metric scores agreement with LLM-derived labels;
+the LB scores radiologist annotations. The offset between them is a property of the FAMILY. Every DINOv2-trained
+member has shown ~+0.066. This member is trained on REPORT TEXT — the same source the local labels were derived
+from — so it is unusually well aligned with the local target and unusually poorly aligned with the LB target.
+Its local score is inflated by construction. **A +0.0143 local blend gain was worth −0.034 on the LB.**
+
+**Consequences, stated plainly:**
+1. **Do NOT submit the 0.8990 report-only version.** It is the same family with the same defect; a larger local
+   gain from the same source predicts a larger LB loss, not a smaller one.
+2. **Local blend gains are not comparable across families, and this is now measured six times.** The only
+   blends that have ever transferred here paired members of the SAME family (variance reduction).
+3. **The report-text supervision direction is closed as a SUBMISSION route.** It remains the most interesting
+   research result of the campaign (+0.0636 from the report target alone, a label-free member beating a 5-fold
+   CNN ensemble) but its local numbers cannot be trusted against the LB.
+
+### 2026-09-21 — seed averaging passes its gate: +0.0031 at correlation 0.950
+
+`bharal-seed777-f0` is `bharal-cls-ema` fold 0 with seed 777 instead of 2026; every other flag identical.
+Seed 2026 0.8770 | seed 777 0.8746 | averaged (w=0.45) **0.8801** (+0.0031) | seed-to-seed correlation **0.950**.
+Cohorts: hard 0.7394, typical 0.8854.
+
+**Two things worth carrying forward.**
+1. **The seed noise floor on this system is 0.0024.** Several single-fold deltas reported today are smaller,
+   including the +0.0011 fold-2 result for subset distillation. Single-fold margins under ~0.0025 are not signal.
+2. **Diversity is not required for a blend to pay, and may not be what matters at all.** Two runs differing only
+   in initialisation correlate at 0.950 — far above the 0.80 "decorrelation bar" — and still gain +0.0031.
+   Contrast today's genuinely decorrelated member (0.747), which gained +0.0143 locally and LOST 0.034 on the LB.
+   **The bar was measuring the wrong thing: what matters is whether members share the same local->LB offset, not
+   whether their errors differ.** That reinterpretation covers all six diversity failures and every
+   variance-reduction success in one rule.
+
+Gate passed (pre-registered falsifier < 0.002). Folds 1-4 running, ~10 GPU-h.
+
+---
+
+## 2026-09-22 — `aardwolf`: CORAL ordinal supervision on the published grades (NEGATIVE, mechanism rejected)
+
+**Origin.** User question, 2026-09-21: *"how about predicting levels per abnormality? And supervise
+it like that instead of hard labels?"*
+
+**The correction that reframed it.** We were never training on hard labels. `report_labels_v2`
+carries five graded values per finding — 0.08 / 0.28 / 0.68 / 0.82 / 0.94 — and
+`src/dualstage/data.py:70-82` feeds them to soft-target BCE verbatim (`w = 0.25 + 0.75·conf`;
+gold overrides with 0/1 at weight 3.0). So the open question was which objective reads the grades.
+
+**Evidence that motivated the arm** (measured 2026-09-21, against the 57 usable gold studies):
+
+| ranking score | macro AUC vs gold |
+|---|---|
+| oracle binarised grade (a hard label) | 0.8056 |
+| oracle 5-grade value | **0.8700** (+0.0644) |
+| `wmil-mlp-cv5` OOF | 0.8785 |
+
+P(gold=1) per grade, 684 cells: 0.041 / 0.136 / **0.378** / 0.688 / 0.958 — monotone, but mild
+mentions are trained toward 0.68 against a true rubric rate of 0.378.
+
+**Why recalibration cannot fix that, and why `oribi` was null.** Soft BCE has a unique minimiser,
+`sigmoid(z) → y`. Every study at one grade is pulled to the same probability, so a monotone
+rescaling of the grade values moves all those fixed points together and preserves the ordering.
+AUC reads order only, so it is **structurally blind to a recalibration of shared soft targets**.
+That explains `oribi` (56264018, 0.934 vs 0.935) mechanically rather than merely recording it.
+
+**Config.** Identical to `wmil-mlp-cv5` in every respect (DINOv2-B, unfreeze 6 @ lr 8e-6,
+lr_new 1e-3, k_train 4 / k_eval 6, batch 4, 60 epochs, patience 10, seed 2026, cache
+`dualstage_24sl_336px`, label set **published v2 + gold**) except `--ordinal 1`. Code:
+`src/dualstage/ordinal.py` (new), `scripts/train_v2_folds.py`. CORAL (Cao, Mirjalili & Raschka
+2020): one logit per finding, `K−1 = 4` monotone thresholds per finding, `P(grade > k) =
+sigmoid(z − b_k)` with hard 0/1 targets. Thresholds are training-only — `Σ_k sigmoid(z − b_k)` is
+strictly increasing in `z`, so ranking is unchanged and the deploy path is byte-identical.
+
+**Result, fold 0: 0.8566 @ep26 vs control 0.8649 = −0.0083.** Hard 0.7214, typical 0.8683,
+train 0.9451. Stopped ep36, last 0.8474.
+
+**The pre-registered mechanism test REJECTS the claim.** It was registered before the run:
+severity ordering should rise above 0.467 and the gains should land where the fixed point
+compresses hardest, i.e. `Spearman(control ρ, ΔAUC)` clearly negative.
+
+- severity ordering (Spearman grade↔prediction rank, within report-positives): **0.473 → 0.470**,
+  flat. The entire case for the arm was that freeing the grade→score mapping improves this.
+- `Spearman(control ρ, ΔAUC) = +0.196` — near zero, not negative.
+- 2/12 labels improved. **Fracture**, the most compressed label and the strongest predicted gain,
+  lost the most ordering (ρ 0.224 → 0.209, ΔAUC −0.0144).
+
+**Not an overfitting failure** (nn-forensics, train-metric check): train–holdout gap 0.0926 vs the
+control's 0.0950, in-sample 0.9432 vs 0.9541. It fits the training set *less* hard too, so
+"add regularisation" is not the fix; the threshold parameterisation or its learning rate would be.
+
+**Not closed — the user decides.** Follow-up `onager` (running) isolates the other half of the
+idea: `--grade-weight 1.0` keeps the soft targets and scales each cell's BCE weight by
+`1 + γ·|grade − label mean|`, renormalised per label so the mean training weight is unchanged
+(0.7765 → 0.7765 exactly; the first launch leaked a 3% effective-LR rise and was relaunched).
+That separates gradient DENSITY from CORAL's calibration-freedom claim.
+
+**Tooling built alongside** (all validated on known cases): `scripts/ordinal_mechanism_probe.py`,
+`scripts/curve_compare.py` (best-so-far + train gap vs epoch noise), `scripts/seed_blend_probe.py`,
+`scripts/submission_cost.py` (reproduces the 56341143 timeout at 160 units / 9.44 h),
+`scripts/offset_predict.py` (reproduces the shipped blend at 0.952 predicted vs 0.946 actual, and
+refuses to predict when a weighted member has no solo offset).
+
+---
+
+## 2026-09-22 — Seed averaging on the strongest member: +0.0045, 3/3 folds (POSITIVE)
+
+**Origin.** `NEXT_STEPS_after_0912.md` item 2, written after `antechblend` lost 0.034. The reasoning
+was that within-family variance reduction is the only blending mechanism with a clean LB transfer
+record here (diversity blending is 0/6), so the cheapest remaining lever is a second seed of the
+member we already trust most.
+
+**Config.** `bharal-seed777-f{0..4}`: identical to `bharal-cls-ema-cv5` in every respect —
+DINOv2-B, unfreeze 6 @ lr 8e-6, lr_new 1e-3, k_train 4 / k_eval 6, batch 4, 60 epochs, patience 10,
+anchored query tokens (`--xv-lq anchor --xv-lq-join add`), weight EMA 0.999, cache
+`dualstage_24sl_336px`, label set **published v2 + gold** — except `--seed 777` instead of 2026.
+
+**Result on the 3 folds finished so far** (`scripts/seed_blend_probe.py`, rank-averaged per fold
+before pooling, the project's standing rule):
+
+| fold | seed 2026 | seed 777 | 50/50 | best w | Δ(50/50) | residual corr |
+|---|---|---|---|---|---|---|
+| 0 | 0.8770 | 0.8746 | 0.8801 | 0.4 | **+0.0030** | 0.927 |
+| 1 | 0.8630 | 0.8623 | 0.8682 | 0.5 | **+0.0052** | 0.899 |
+| 2 | 0.8836 | 0.8863 | 0.8888 | 0.6 | **+0.0025** | 0.927 |
+| mean | 0.8745 | 0.8744 | **0.8790** | — | **+0.0045** | 0.918 |
+
+Pooled over those folds: OOF 0.8789, hard **0.7137** (255 studies), typical **0.8938**.
+Discounting fold 1 for its known ~40% hot read, folds 0 and 2 give **+0.0028**.
+
+**Pre-registered falsifier CLEARED.** It was registered as "if the two seeds' blend gains < 0.002,
+seed variance is already below the noise floor and the direction closes." It reads +0.0045 on
+3/3 folds, above that on every fold individually.
+
+**The mechanism is identified, not assumed.** The second seed is **not a better model**: the two
+solos are tied at 0.8745 vs 0.8744 mean, and seed 777 is individually WORSE on folds 0 and 1
+(−0.0024, −0.0007) and better only on fold 2 (+0.0027). A blend of two equally-good models that
+gains on every fold is variance reduction over independent optimisation noise, not diversity.
+
+**This retires the residual-correlation bar.** These two members correlate at **0.918** — far above
+the old "< 0.80 to be worth blending" threshold — and gain on 3/3 folds. That same bar accepted
+`antechinus` at 0.747, which then cost 0.034 LB. The offset rule explains both outcomes; the
+correlation bar explains neither. Correlation measures how similar two members' errors are; it says
+nothing about whether their LOCAL scores translate to the hidden test at the same rate, which is
+what actually decides a blend here.
+
+**Shipping cost, priced before building anything** (`scripts/submission_cost.py`): a 10-member
+anchored system inside the existing three-way blend is 20 members x 6 triplets = **120 units =
+7.08 h**, under the 9 h cap with ~16 units of headroom — so it fits, but no half can take TTA.
+
+**Status.** Folds 3 and 4 running (~8 h). Merge verified end to end on folds 0,1 into
+`outputs/smoke_runs/seed777-merge-dryrun` (CV 0.8684 ± 0.0062); the merge only succeeds because
+`"ordinal"` was added to `_TOP_LEVEL_DEFAULTS`, since folds 0-1 predate that flag and folds 2-4
+record it — the `tayra` failure mode, caught before it cost a day.
+
+---
+
+## 2026-09-22 — `blend-tri` scores 0.946: the third consecutive tie, and what it costs the seed lane
+
+**Submission 56443375.** Three-way same-family blend, `bharal-cls-cv5` (0.40) ⊕ `phascogale-cv5`
+(0.40) ⊕ `wmil-mlp-cv5` (0.20), rank-mean with `rank_scope="all"`, **no TTA**, 15 members × 6
+triplets = 90 units ≈ 5.3 h projected (9.1 h wall to score, queue included). Label set: published
+v2 + gold throughout; every member is DINOv2-B on the same split and labels.
+
+**Result: LB 0.946, ±0.000 against 56351610.** Fold-honest local 0.8834 vs the shipped blend's
+0.8789, i.e. **+0.0045 local delivered +0.000**.
+
+### The pattern this completes
+
+| ref | blend | local | LB | implied offset |
+|---|---|---|---|---|
+| 56351610 | bharal ⊕ wmil, TTA on the wmil half | 0.8789 | 0.946 | **+0.0671** |
+| 56410381 | bharal ⊕ phascogale, TTA on the phascogale half | 0.8813 | 0.946 | **+0.0647** |
+| 56443375 | bharal ⊕ phascogale ⊕ wmil, no TTA | 0.8834 | 0.946 | **+0.0626** |
+
+Local rose +0.0045 across the three. The LB moved **+0.000**. The implied offset fell **−0.0045**,
+absorbing the gain exactly, each time.
+
+### Why this is a different finding from the six diversity failures
+
+Every earlier failure had an available explanation: the members were diverse rather than
+variance-reducing, or a member's offset had never been measured. **None of those apply here.** All
+three blends are the same architecture family, the same labels, the same split, and the mechanism
+is variance reduction — the one this project had measured as transferring (TTA +0.004, ×1→×5
++0.017). It still returned nothing, three times.
+
+So the operative constraint is no longer "diversity does not transfer, variance reduction does."
+It is that **this family's LB has stopped responding to local gains of this size**. A ~+0.005 local
+improvement built from more members of the same family is currently worth 0.000.
+
+### What it implies for the seed-averaging lane (stated before that lane finishes)
+
+Seed averaging measures **+0.0045 on 3/3 folds** — the same size of local gain, in the same family,
+by the same mechanism, as the three ties above. On this evidence its expected LB gain is **~0.000**,
+not the +0.002–0.003 a naive read of "variance reduction transfers" would suggest. Recording that
+now so the 5-fold result is not read as more promising than the record supports. It remains worth
+finishing — the members are also the cheapest route to a *shared-trunk* system, which changes
+inference cost rather than local score — but it should not be expected to move the LB by itself.
+
+### `phascogale`'s offset, and the value of refusing to predict
+
+`phascogale-cv5` has still never been submitted solo. Before this scored, `scripts/offset_predict.py`
+**refused to predict** and reported the back-solved range **+0.0592 to +0.0710** (the two ends being
+the raw and bias-corrected readings, which one blend cannot separate). The raw end is what
+reproduces the outcome: 0.8834 + weighted offset using +0.0592 − bias 0.0059 = **0.9446** vs actual
+**0.946**, within 0.0014. My own earlier prose projection of "~0.953" was wrong by 0.007, and it was
+wrong precisely because it used the family offset for an unmeasured member. The tool's refusal was
+correct and the prose was not.
+
+Note the two blends containing `phascogale` cannot be solved simultaneously for its offset: they
+used different TTA policies (56410381 ran full TTA on the phascogale half, 56443375 none), and the
+LB reports 3 decimals, so with weights differing by only 0.1 the rounding alone propagates to
+±0.005 on the implied offset. The system is not identifiable; only a solo submission settles it.
+
+---
+
+## 2026-09-22 — Trunk soup FAILS, and the eval path verifies itself (NEXT_STEPS_soup.md direction 1)
+
+**Motivation.** The three-tie plateau means local gains from more same-family members buy nothing.
+TTA is the one lever with a near-1:1 transfer record (+0.0059 local → +0.004 LB), but we cannot
+afford it on more than one half of a blend because each member costs a full backbone pass. If two
+seeds could **share a trunk**, a 2-seed system would cost ~1.05 members instead of 2 and the freed
+budget would pay for TTA. That, not the +0.0045, was the prize.
+
+**Precondition, measured first** (`scripts/encoder_linearity_probe.py`, 1152 triplets): the two
+seeds' encoders are *mildly nonlinear*. `||f(mean w) − mean f(w)|| / ||mean f(w)|| = 0.1443`,
+cosine 0.9881, against the seeds' own feature cosine of only 0.7627. Read as "worth the full test,
+expect it to cost something." Weight drift decomposed as encoder **0.0062** vs heads **0.9812**,
+so only the encoder was ever a candidate for averaging.
+
+**Measured on fold 0's full 881 held-out studies**, all four scored through the trainer's own
+`predict` + xaux path via `--eval-ckpt` (published v2 + gold, `bharal` config, seed 2026):
+
+| configuration | fold-0 AUC | vs best single | vs 2-head ensemble |
+|---|---|---|---|
+| seed 2026 alone | 0.8770 | — | — |
+| seed 777 alone | 0.8746 | −0.0024 | — |
+| 2-head rank ensemble (the bar) | **0.8801** | +0.0031 | — |
+| **trunk soup** (encoder averaged, heads kept) | **0.8737** | **−0.0033** | **−0.0064** |
+| full soup (everything averaged) — control | **0.7406** | −0.1364 | −0.1395 |
+
+**Direction 1 closes.** The trunk soup is worse than either seed it is made from. The cost argument
+required it to land within ~0.001 of the ensemble; it lands 0.0064 below, which is larger than the
++0.004 of TTA the saving was meant to buy. The encoder's 0.0062 weight drift was small but the
+function is not linear over it, exactly as the 0.1443 precondition warned.
+
+**The full-soup control behaved as pre-registered**, collapsing to 0.7406 and reproducing the
+2026-08-17 whole-model failure (−0.0405 there, −0.1364 here on a stronger base). So the earlier
+result was not an artifact of different data shards after all: averaging heads at ~1.0 relative
+drift is destructive regardless of whether the members saw the same data.
+
+**Eval-path verification (nn-forensics).** `seedA` re-scored to **0.8770** and `seedB` to **0.8746**
+— identical to the numbers their own training runs recorded. The `--eval-ckpt` path therefore
+reproduces training's scoring exactly, which is what makes the soup numbers comparable at all.
+That check is the reason the comparison was run inside `train_v2_folds.py` rather than in a
+separate probe script.
+
+---
+
+## 2026-09-22 — `onager` fold 2 closes the grade-weighting arm: a WASH across two folds
+
+**Config.** Identical to `wmil-mlp-cv5` except `--grade-weight 1.0` (published v2 + gold, seed
+2026, DINOv2-B unfreeze 6 @ 8e-6, k_train 4 / k_eval 6, batch 4, 60 epochs, patience 10). Each
+cell's BCE weight scales by `1 + gamma*|grade - label mean|`, renormalised **per label so the mean
+training weight is identical to the control's** — the first launch leaked a 3% effective-LR rise
+(0.7765 -> 0.8004) and was relaunched; the shipped runs log 0.7765 -> 0.7765 exactly.
+
+| fold | onager | control `wmil-mlp-cv5` | delta | hard | typical |
+|---|---|---|---|---|---|
+| 0 | 0.8629 @ep27 | 0.8649 | **−0.0020** | 0.7377 (+0.0081) | 0.8732 |
+| 2 | 0.8757 @ep21 | 0.8747 | **+0.0010** | 0.6951 | 0.8897 |
+| mean | — | — | **−0.0005** | — | — |
+
+**Verdict: a wash.** Two folds, opposite signs, mean −0.0005 — well inside the 0.0024 seed noise
+floor. Neither fold clears the +0.004 promotion gate, so the arm stops at two folds.
+
+**The fold-0 hard-cohort signal did not repeat.** Fold 0 showed hard 0.7377 vs the control's
+0.7296 (+0.0081) and I flagged it as the arm's one clear effect. Fold 2's hard cohort is 0.6951
+with no matching gain. On one fold it looked like "up-weighting confident grades helps the tail";
+across two it is noise. Recording that explicitly because the fold-0 reading was reported to the
+user as a real signal, and it was not.
+
+**Both halves of the levels idea are now measured.** The user's question was whether to supervise
+on severity levels instead of hard labels. The answer has two parts, and neither supports it:
+
+- **Calibration freedom** (`aardwolf`, CORAL ordinal): −0.0083, and its pre-registered mechanism
+  test was **rejected** — severity ordering stayed flat at 0.473 -> 0.470 where the whole premise
+  was that it would rise.
+- **Gradient density** (`onager`, grade-weighted BCE): −0.0005 across two folds, a wash.
+
+The premise that survived is the one that was already true: the published targets ARE graded, and
+that grading is worth +0.064 over hard binary labels against gold (0.8700 vs 0.8056). We were
+already getting that benefit; neither reformulation extracted more.
+
+**Not closed by me.** Per CLAUDE.md the terminal verdict is the user's. The next formulations if it
+is pursued are listed in `NEXT_STEPS_ordinal.md`: a threshold-free pairwise ranking loss on the
+grade ordering, and per-label ordinal on only the labels with the worst severity ordering.
+
+---
+
+## 2026-09-22 — `k_eval` was under-set on the anchored arm (+0.0018 OOF, free at inference)
+
+**What.** `bharal-cls-ema-cv5` ships with `k_eval=6`. Scoring the SAME frozen checkpoints at k=8
+through `train_v2_folds.py --eval-ckpt` (published v2 + gold, no retraining, no new weights):
+
+| fold | k=6 | k=8 | delta |
+|---|---|---|---|
+| 0 | 0.8770 | 0.8797 | +0.0027 |
+| 1 (hot) | 0.8630 | 0.8646 | +0.0016 |
+| 2 | 0.8836 | 0.8867 | +0.0031 |
+| 3 | 0.8741 | 0.8761 | +0.0020 |
+| 4 | 0.8770 | 0.8763 | −0.0007 |
+
+Pooled 5-fold OOF **0.8746 → 0.8763 (+0.0018)**, positive on 4/5. At blend level with
+`wmil-mlp-cv5`: 0.8802 → 0.8815 at the fitted weight, i.e. **+0.0013**.
+
+**Why the anchored arm and not window-MIL.** `wmil` (fold 0) goes 0.8649 → 0.8653 at k=8: it takes
+a top-32 mean over ~2,300 windows per series, so extra triplets add instances to a saturated pool.
+`bharal` pools per-triplet readouts through query attention, so each triplet is a distinct evidence
+unit. The arm that REFUSES pixel-shift TTA — its query tokens are fixed in patient mm — is exactly
+the one that gains from seeing more triplets. `k_eval=6` was inherited from the early campaign and
+never re-examined for this readout.
+
+**Cost.** 5 members × 6 → 8 triplets = 30 → 40 units; the best blend goes 110 → 120 units,
+6.49 h → 7.08 h. Inside TIME_BUDGET. k=10 adds only +0.0007 more for another 10 units, so **k=8 is
+the buy** — runtime is scored twice here because of the Efficiency Prize.
+
+**Expected LB ~+0.0005**, below single-submission resolution. A fold-in, not a slot.
+
+### Reporting error worth recording
+
+This was first reported to the user on folds 0 and 2 (+0.0027, +0.0031) as "near-identical size",
+treated as replication, and described as the day's actionable finding. Those happened to be the two
+largest deltas; fold 4 is mildly negative and the 5-fold mean is ~40% smaller. This is the second
+two-fold over-read of the day — `onager`'s hard-cohort +0.0081 on fold 0 also vanished on fold 2.
+The project's ≥3-fold rule exists precisely for this, and a two-fold agreement is not replication.
+
+### The same session's other readout probes, all negative — the readout is well-tuned
+
+* `window_topk` sweep on a frozen checkpoint: 8 → 0.8583, 16 → 0.8625, 24 → 0.8643,
+  **32 → 0.8649**, 48 → 0.8644, 64 → 0.8633. Single-peaked **at the shipped value**.
+* Per-triplet diversity cap (`--window-tri-cap`), motivated by the pool probe finding that 52% of
+  the top-32 windows come from ONE triplet vs 17% if spread: uncapped 0.8649, cap 12 → 0.8618,
+  cap 8 → 0.8557, cap 6 → 0.8509. **Monotonically worse.** The concentration is the model working —
+  a real finding occupies adjacent patches on the slice that shows it best — not a defect.
+* `serpool-top2` −0.0010 and `serpool-lse` −0.0006 (separate entries).
+
+Five interventions on the window-MIL readout, all neutral or negative. The headroom is not there.
+
+---
+
+## 2026-09-22 (addendum) — the k_eval recommendation, withdrawn
+
+The entry above measured `k_eval 6 -> 8` on `bharal-cls-ema-cv5`. **The best blend (56351610, LB
+0.946) uses `bharal-cls-cv5`, the non-EMA variant**; `bharalemacv5` appears only in 56370559 at
+0.945. The measurement and the deployment target were different models.
+
+Re-measured on `bharal-cls-cv5`, five folds: +0.0004 / +0.0010 / +0.0028 / +0.0015 / **-0.0002**,
+**mean +0.0011** (vs +0.0018 on the EMA variant). Projects to ~+0.0004 LB for 10 extra units
+(6.49 h -> 7.08 h). **Recommendation withdrawn**: below LB resolution, and the runtime is scored
+against us on the Efficiency Prize.
+
+**Four corrections in one session, all overstating a positive.** (1) `onager`'s hard-cohort +0.0081
+on fold 0, gone on fold 2. (2) k_eval reported as "+0.0027/+0.0031, near-identical" on two folds;
+five-fold truth 40% lower with a negative fold. (3) Measured on the wrong checkpoint. (4) The final
+size itself. Common cause: reporting at the first encouraging reading rather than at the >=3-fold
+standard the project sets. The two folds tested first (0 and 2) bracket the extremes on BOTH
+checkpoints, so a 0+2 agreement is structurally the most flattering pair available and must not be
+treated as replication.
+
+---
+
+## 2026-09-23 — SWA on a fold: the WINDOW, not the averaging, was the loss
+
+**Why this was run.** The only remaining candidate at a ~+0.01 scale is training members on 100% of
+studies. Its prior is the +0.017 between 56174562 (window-MIL fold ×1, 0.918) and 56177732
+(window-MIL full-data ×1, 0.935). But those two differ in **two** ways, not one: 80% → 100% of
+studies, AND `best.pt` → a uniform weight average of epochs 22–30. `train_v2_folds.py` gated the
+SWA window entirely on `--full-data`, so the two had never been separated. `--swa-only` (new) runs
+the window on a normal fold with a real holdout and scores BOTH checkpoints on it.
+
+**Config.** `wmil-mlp-cv5` recipe (published v2 + gold, seed 2026, DINOv2-B unfreeze 6, k_train 4 /
+k_eval 6), batch 2, `--patience 99` so early stopping cannot truncate the window. No `--ema-decay`,
+matching `wmil-full-avg22-30`, whose `scores_folds.json` confirms `ema_decay` absent — that run
+predates weight EMA on this project.
+
+| run | window | SWA AUC | val-optimal `best.pt` | delta |
+|---|---|---|---|---|
+| `swaonly` | 22–30 (inherited default) | 0.8596 | 0.8629 @ep17 | **−0.0033** |
+| `swapeak` | 13–21 (centred on the peak) | 0.8581 | 0.8589 @ep17 | **−0.0009** |
+
+**The first result was an artifact of window placement.** That fold peaked at epoch 17 and the
+inherited 22–30 window sat entirely past it — holdout 0.8608 / 0.8592 / 0.8581 at epochs 22 / 26 /
+30, every one below the peak. Averaging epochs that are all worse than the best epoch must lose.
+Re-centred, the loss is −0.0009: **weight averaging is roughly neutral on a fold**, not harmful.
+
+**What this does to the full-data prior.** Averaging contributes ~nothing, so essentially all of
+the +0.017 is the extra DATA — the bet is cleaner than it was. But the structural cost is now
+quantified: a full-data run **has no holdout, so it can never place its window on a peak it cannot
+see**. It must inherit a guess, and on this fold a misplaced guess cost **0.0024**. That tax was
+never measured before and should be subtracted from the +0.017 prior.
+
+**Window audit across the production systems** (per-fold best epochs):
+
+| system | best epochs | mean |
+|---|---|---|
+| `wmil-mlp-cv5` | 33, 25, 17, 31, 24 | **26.0** |
+| `bharal-cls-cv5` | 15, 22, 17, 16, 21 | 18.2 |
+| `bharal-cls-ema-cv5` | 16, 23, 14, 17, 15 | **17.0** |
+
+The 22–30 default fits `wmil` and is badly wrong for the anchored arm. I flagged this as a possible
+defect in the shipped `bharal-cls-full-ema` (56337863, LB 0.937) — **it is not**: that run used
+`swa_start 14, swa_end 22, epochs 22`, correctly overridden for its family. Candidate withdrawn.
+The standing lesson is that the window must be set per family; the defaults are wrong for bharal.
+
+**Next.** `--train-frac` (new) measures the score-vs-data slope on points that DO have a holdout
+(20/40/60% of the fold's training studies, holdout untouched, nested subsamples). Queued as
+`huemul`; the reading rule is pre-registered in `scripts/datafrac_curve.py` before any point exists.
+
+---
+
+## 2026-09-23 — `zorse`: deeper unfreezing, 5 folds, sub-gate (+0.0022)
+
+**Config.** Identical to `bharal-cls-ema-cv5` (DINOv2-B, anchored query tokens, weight EMA 0.999,
+lr_enc 8e-6 / lr_new 1e-3, k_train 4 / k_eval 6, batch 4, 60 epochs, patience 10, seed 2026,
+published v2 + gold, frozen report-hash split) except **`--unfreeze-last 9` instead of 6** — 63.81M
+trainable vs 42.54M.
+
+**Motivation, and the limit it exposed.** A block-gradient probe (`scripts/block_gradient_probe.py`)
+unfroze all 12 blocks and measured the gradient each WOULD receive, as `||grad||/||weight||`:
+
+| blocks | wmil | bharal |
+|---|---|---|
+| 0-5 (frozen) | **1.27e-02** | **1.85e-02** |
+| 6-11 (trainable) | 7.94e-03 | 1.33e-02 |
+
+The frozen blocks would receive MORE relative gradient than the trainable ones, peaking at blocks
+4-5, on both readouts. The probe was **right that the 6/12 cut is arbitrary with respect to
+gradient, and wrong that moving it helps**: `quagga` (same change on window-MIL) returned +0.0004
+and `zorse` +0.0022. **Where signal reaches is not where capacity is useful** — that is the
+transferable lesson, and it bounds what that probe can be used to argue.
+
+**Result.**
+
+| fold | zorse | `bharal-cls-ema-cv5` | delta |
+|---|---|---|---|
+| 0 | 0.8778 | 0.8770 | +0.0008 |
+| 1 (hot) | 0.8652 | 0.8630 | +0.0022 |
+| 2 | 0.8908 | 0.8836 | **+0.0072** |
+| 3 | 0.8759 | 0.8741 | +0.0018 |
+| 4 | 0.8764 | 0.8770 | −0.0006 |
+
+CV **0.8772 ± 0.0082**, OOF(rank) 0.8768, hard 0.7172, typical 0.8914. **Mean +0.0022 — under the
++0.004 gate.**
+
+**Acceptance numbers.** vs `bharal-cls-cv5`: 0.8806 @w=0.4, residual correlation **0.918**. vs
+`wmil-mlp-cv5`: 0.8818 @w=0.3, correlation **0.885**. vs the control it would replace: +0.0039 on
+5/5 folds at 0.912. All far above the retired <0.80 decorrelation bar, as expected for the same
+architecture with three more blocks unfrozen.
+
+### The fold pattern was predicted in advance
+
+After folds 0 and 2 read +0.0008 and +0.0072 (mean +0.0040, on the gate), the fold-representativeness
+analysis predicted f3 would land near the true mean and f4 would be pessimistic. Both held: f3
++0.0018, f4 −0.0006. **Screened the standard way (f0 → f2) this arm reads +0.0040 and promotes; the
+honest 5-fold figure is +0.0022.** Third confirmation of the f0+f2 screening bias and the first
+where the prediction preceded the measurement. See the 2026-09-23 note in the
+`screen-promotion-ladder` memory: fold 3 is the best single screen (mean abs error 0.00039 vs the
+5-fold truth) and f0+f3 the best pair; f0+f2 ranks 9th of 10.
+
+**Submitted** (user authorised up to 4 slots, 3 used): 56487422 zorse solo — the offset
+measurement, without which the blends are uninterpretable; 56487649 zorse⊕wmil+TTA — 56351610 with
+one variable changed; 56488108 zorse⊕phascogale⊕wmil — highest local (0.8844) but pre-registered as
+expected to LOSE, since a 3-system blend must beat the best 2-system one by >0.0033 locally to
+cover its larger size bias and this beats it by 0.0027.

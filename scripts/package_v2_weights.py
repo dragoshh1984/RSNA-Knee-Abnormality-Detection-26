@@ -44,13 +44,12 @@ OUT = PROJECT / "outputs" / "kaggle_submission" / "weights_v2"
 
 
 def fingerprint(model, dev, img: int, n_slot: int = 6, k: int = 2) -> dict:
-    """Deterministic output on a fixed synthetic study — identity, not a metric."""
-    g = torch.Generator().manual_seed(1234)
-    imgs = torch.randint(0, 255, (1, n_slot, k, 3, img, img), generator=g, dtype=torch.uint8)
-    present = torch.ones(1, n_slot, dtype=torch.bool)
-    meta = torch.zeros(1, n_slot, len(META_COLS))
-    with torch.no_grad():
-        out = model(imgs.to(dev), present.to(dev), meta.to(dev)).float().cpu().numpy()
+    """Deterministic output on a fixed synthetic study - identity, not a metric.
+
+    Delegates to `infer_v2.fingerprint_forward`, which is also what the Kaggle notebook verifies with; keeping
+    two copies is how an xview member came to be recorded with geometry and checked without it.
+    """
+    out = infer_v2.fingerprint_forward(model, dev, img, k=k, n_slot=n_slot).numpy()
     return {"k": k, "sum": float(out.sum()), "vals": [float(v) for v in out.ravel()[:6]]}
 
 
@@ -68,6 +67,14 @@ def main() -> None:
                          "track play: one member is ~1/5 the inference of five, and the "
                          "metric trades 0.001 AUC for ~72 s of runtime.")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--drop-prefix", nargs="*", default=[],
+                    help="state-dict key prefixes to remove from the packaged copy, for training-only modules that the inference model does not build (e.g. text_proj. from report-text distillation); build_member refuses unexpected keys, so they must not ship")
+    ap.add_argument("--notes", default=(
+        "StudyNetV2: DINOv2-small, last 6/12 blocks trainable @ lr 8e-6; 3-slice triplets "
+        "through the unmodified patch embed; gated attention pooling over triplets; slot "
+        "embedding + metadata MLP; masked mean across slots; linear head. Eval is fp32 with "
+        "k_eval=6 deterministic triplet centres and NO TTA — exactly how the 0.8486 OOF was "
+        "measured."))
     args = ap.parse_args()
 
     scores = json.loads((args.run / "scores_folds.json").read_text())
@@ -94,6 +101,22 @@ def main() -> None:
     cfg = {"backbone": variant["backbone"], "img": cache_meta["img"],
            "meta": bool(variant["meta"]), "n_meta": len(META_COLS),
            "k_eval": int(variant["k_eval"]), "unfreeze_last": int(variant["unfreeze_last"])}
+    # Window-MIL changes WHICH MODULES EXIST (a per-patch head replaces the CLS readout), so it
+    # is architecture, not bookkeeping, and must reach `build_member` on Kaggle. Checkpoints
+    # written before 2026-09-09 do not carry these fields themselves; the manifest is the
+    # channel that works for both. The fingerprint below is what catches it if this is wrong.
+    # Anchored query tokens: architecture AND a deploy-time requirement (per-token 3D geometry), so the whole
+    # xview config travels in the member config; `infer_v2.build_member` builds the block from it and
+    # `kaggle_v2` uses it to configure `xview_deploy.DeployXgeo`.
+    xv = variant.get("xview") or {}
+    if xv:
+        cfg["xview"] = dict(xv)
+    if variant.get("window_mil"):
+        cfg.update({"window_mil": True,
+                    "window_head": variant["window_head"],
+                    "window_topk": int(variant["window_topk"]),
+                    "window_zsmooth": variant.get("window_zsmooth", "none"),
+                    "window_depth": variant.get("window_depth", "none")})
 
     args.out.mkdir(parents=True, exist_ok=True)
     members = []
@@ -102,7 +125,18 @@ def main() -> None:
         if not src.is_file():
             raise SystemExit(f"missing {src}")
         dst = args.out / f"{args.system}_fold{k}.pt"
-        shutil.copy2(src, dst)
+        if args.drop_prefix:
+            ck = torch.load(src, map_location="cpu", weights_only=False)
+            state = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+            dropped = [key for key in list(state) if key.startswith(tuple(args.drop_prefix))]
+            for key in dropped:  # not `k`: that is the fold index used below
+                del state[key]
+            if not dropped:
+                raise SystemExit(f"--drop-prefix {args.drop_prefix} matched no keys in {src}")
+            torch.save(ck, dst)
+            print(f"  fold{k}: dropped {len(dropped)} training-only tensors: {dropped}")
+        else:
+            shutil.copy2(src, dst)
         sha = hashlib.sha256(dst.read_bytes()).hexdigest()[:16]
 
         model = infer_v2.build_member(dst, cfg, dev)
@@ -128,11 +162,7 @@ def main() -> None:
         "meta_stats": stats,
         "pixel_group": pixel_group,
         "members": members,
-        "notes": ("StudyNetV2: DINOv2-small, last 6/12 blocks trainable @ lr 8e-6; 3-slice "
-                  "triplets through the unmodified patch embed; gated attention pooling over "
-                  "triplets; slot embedding + metadata MLP; masked mean across slots; linear "
-                  "head. Eval is fp32 with k_eval=6 deterministic triplet centres and NO TTA "
-                  "— exactly how the 0.8486 OOF was measured."),
+        "notes": args.notes,
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     total = sum(p.stat().st_size for p in args.out.glob("*.pt")) / 1e6

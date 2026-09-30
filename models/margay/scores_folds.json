@@ -1,0 +1,44 @@
+{
+ "cv_mean": 0.8078459487210717,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold0": 0.8078459487210717
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8078459487210717,
+   "best_epoch": 53,
+   "last_epoch": 60,
+   "last_holdout": 0.807546417584797,
+   "train_clean_best": 0.8365499672397685,
+   "hard": 0.6632455872327001,
+   "typical": 0.819183174906193,
+   "n_holdout": 881,
+   "sec": 1324
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": "k_eval 6 triplets",
+ "seed": 2026,
+ "wall_time_s": 1328,
+ "variant": {
+  "design": "lift3d",
+  "arm": "margay",
+  "family": "margay (pangolin head on cached tokens)",
+  "token_cache": "cache/lift3d_tokens_dinob_pca128",
+  "pca": "PCA-128 (explained 0.8251882270016853)",
+  "head": "pangolin window-MIL mlp, top-32 -> max, meta on",
+  "batch": 4,
+  "lr": 0.000141,
+  "wd": 0.02,
+  "slot_drop": 0.2,
+  "k_train": 4,
+  "k_eval": 6,
+  "patience": 60,
+  "labels": "read_labels(); 58/4407 studies fully annotated (gold)",
+  "presence": "2D cache mask.npy / n_distinct.npy (as pangolin)",
+  "differences_vs_pangolin": "no image augmentation; DICOM-adjacent cached triplets; PCA tokens"
+ }
+}

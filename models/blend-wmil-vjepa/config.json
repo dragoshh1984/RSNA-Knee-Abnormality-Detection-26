@@ -1,0 +1,13 @@
+{
+ "campaign": "3d-aggregation",
+ "note": "wmil-mlp-cv5 rank-blended with a frozen V-JEPA 2 ViT-L linear probe (slices-as-frames). Gate #0 PASS. NEW FAMILY: no LB offset measured; not rankable on OOF vs other families.",
+ "design": "rank-mean blend, nested weight",
+ "members": [
+  "wmil-mlp-cv5",
+  "vjepa2_vitl_cls_probe_oof.csv"
+ ],
+ "img": null,
+ "slices_per_slot": null,
+ "epochs": null,
+ "seed": 2026
+}

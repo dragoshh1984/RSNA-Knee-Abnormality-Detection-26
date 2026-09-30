@@ -137,6 +137,13 @@ offline. Everything below was measured on a real submission run, not assumed.
 - **Measured GPU constants (T4)**: **23 s to ready a member** (build + load + fingerprint),
   **83 ms per study-window**. Project as `n_members × 23 s + 0.083 × n_studies × n_windows ×
   n_members`. At 1300 studies: 5 members ≈ 1.5 h, 25 members ≈ 7.7 h at 10 TTA windows.
+- **COST MODEL — multiply it out BEFORE every push (learned the expensive way, 2026-09-18).**
+  `cost_hours = n_members x sum(k for each TTA view) x 0.059`, where **1 unit = one member forwarding one
+  triplet**, calibrated on wmil x5 + TTA (5 x 16 = 80 units in 4.7 h). A view list `[(10,none),(6,shift)]` is
+  **16 triplets, not 2 views** — count triplets. Submission 56341143 flipped `tta=True` on a 10-member blend,
+  which is a **2.67x** cost change (60 -> 160 units, 3.5 h -> 9.4 h), overran the cap and returned an **empty
+  score**, spending a daily slot for nothing. `kaggle_v2.predict_systems(tta_by_system={...})` spends the budget
+  unevenly across a blend's halves and logs each system's units and projected hours before running.
 - **Runtime limit CONFIRMED = 32400 s (9 h)** from the rules page, 2026-08-17. `TIME_BUDGET`
   is set to 8 h in the notebooks, i.e. conservative and safe.
 - When timing to fit a budget, **price the fixed per-member cost separately from the
@@ -155,7 +162,7 @@ change what the main-metric work does, and it is not something to optimise for u
 ```bash
 cd /tmp && uv run --project <repo> kaggle kernels output \
   ryanholbrook/rsna-knee-abnormalities-efficiency-lb -p .   # -> full_leaderboard.csv
-grep -n -i "dragoshh1984" full_leaderboard.csv
+grep -n -i -E "kakapo|dragoshh1984" full_leaderboard.csv   # team renamed to Kakapo 2026-09-11
 ```
 
 Source notebook: https://www.kaggle.com/code/ryanholbrook/rsna-knee-abnormalities-efficiency-lb
@@ -198,6 +205,14 @@ on the LB.
 (`55513030`), not the newest, so **the table lags our latest submissions** and a fresh check is
 needed after anything new scores.
 
+**Re-measured 2026-09-11 01:47** — kernel last ran 2026-09-10 22:32 and the table grew 3,339 → 3,396 teams, so the data DID refresh — yet we sit at **rank 824, PublicScore 0.921, keyed to Mon Aug 17 05:43:20 = 55571657** (v2dinobase ×5), not to 56129528 (0.942) or 56129452 (0.938), which had scored well before that refresh. So the lag explanation is ruled out. Two readings remain, and the CLI cannot separate them (it exposes neither the final-selection flag nor hidden-run runtimes): (a) the table uses the team's **selected** final submissions; (b) it uses the team's best *efficiency* over all submissions, and the window-MIL runs were slow enough on the hidden test to lose on it (0.938 vs 0.921 buys only ~20 min at maxAUC≈0.954). Check on My Submissions: which two are ticked, and each run's runtime.
+
+**Re-checked 2026-09-11 15:15 after the team rename to `Kakapo`** — efficiency kernel still on its 2026-09-10 22:32 run, so the table predates the rename: no `Kakapo` row; still `dragoshh1984` rank 824 / 3,396, 0.921, keyed Aug 17 (55571657). Main public LB (downloaded 2026-09-11 12:12 UTC) already shows **Kakapo, rank 102 / 3,515, 0.942, 20 submissions**.
+
+**Re-checked 2026-09-13 00:01** — table 3,448 teams, newest `DateSubmitted` in it **2026-09-10 21:31**, so nothing from Sep 11–12 is in yet (still listed as `dragoshh1984`). We sit at **rank 654, PublicScore 0.938, keyed to Wed Sep 9 18:55:36 = 56129452** (window-MIL ×5, no TTA) — up from 824. It is keyed to the no-TTA run although 56129528 (0.942, +TTA, 7 minutes later) and 56149885 (kNN, Sep 10 18:36) were both inside the snapshot: that favours reading **(b)** above (best efficiency over all submissions — TTA and kNN add runtime) over (a). Stale relative to our newest efficiency candidates 56177732 (full-data ×1, 0.935) and 56174562 (fold-0 ×1, 0.918). Neighbours at 651–657 score 0.82–0.89: runtime is weighing heavily on our position. 374 teams have PublicScore ≥ 0.938.
+
+**Re-checked 2026-09-13 05:45** — kernel last ran 2026-09-12 22:28; 3,522 teams; newest `DateSubmitted` **2026-09-11 21:38**. The rename has landed (**`Kakapo`**) but we still sit on the same entry: **rank 658, 0.938, keyed Sep 9 18:55 = 56129452** (the 4-place drop is table growth, +74 teams). Our Sep 11 daytime runs are now inside the window (56158545 label-noise +TTA 0.938, 56167458 Qwen-mix no-TTA 0.937) and were not picked either — still consistent with reading (b), best efficiency. The single-model efficiency candidates 56174562 (Sep 12 00:05) and 56177732 (Sep 12 03:36) are **still after the snapshot**, so the table has not yet seen them. Rank 1 is now 0.955 (Scott Willis, Sep 11).
+
 **Rank is not score order** — rank 1 scores 0.936 while rank 2 scores 0.943 — so runtime is
 carrying real weight in the ranking. Do not report an efficiency position as if it followed
 from accuracy alone.
@@ -214,6 +229,12 @@ five members — whereas the 25-member 5-system blend is far more expensive for 
 LB, a *worse* result. That trade now matters twice.
 
 ## Working rules
+- **"Perf gain" means LOCAL, honest 5-fold CV/OOF — unless the user explicitly says LB.** User rule,
+  2026-09-10. When asked "is this a gain / did it improve / better or not", answer on the frozen
+  report-hash 5-fold CV (per-fold, CV mean ± sd, OOF, hard/typical) against the right local
+  control. Mention LB only when the question names the LB, or as a clearly separated second line.
+- **Evaluate and report on the PUBLISHED labels only** (`report_labels_v2` + gold). User rule, 2026-09-12: the Qwen-mix
+  label set is bad — do not score against it, do not train toward it, and do not mention it in reports.
 - **Never commit. Never submit to Kaggle. The user decides both.**
 - Don't block waiting on the user for more than a few minutes: when presented options and no reply
   comes, take a plan that covers **all** presented directions and execute; report per direction.
@@ -234,7 +255,43 @@ LB, a *worse* result. That trade now matters twice.
 ### Submissions — LB is the truth, OOF mis-ranks across families
 | ref | submission | local | public LB | runtime |
 |---|---|---|---|---|
-| **55576730** | **base ×5 + TTA** (k_eval=10 ⊕ 5% shift) | CV 0.8561 | **0.923** 🥇 | ~4.7 h |
+| 56487422 | **ZORSE ×5 SOLO, no TTA** (30 units ~1.8 h) — `bharal-cls-ema` with `--unfreeze-last 9` instead of 6; a MEASUREMENT of its offset, spent so the two zorse blends would be interpretable | OOF **0.8768** (CV 0.8772 ± 0.0082; +0.0022 over its control, which does NOT clear the +0.004 gate) | **0.943** — inside the pre-registered 0.941–0.946 family-normal band. **Measured offset +0.0662**, inside the family range +0.0644…+0.0763 (mean +0.0703). **So unfreezing 3 more encoder blocks does NOT change the local→LB offset** — the substitution is a fair test and both blends are interpretable. Note zorse's offset is the second LOWEST of seven measured systems, just above `markhor`; its +0.0022 local edge over `bharal-cls-ema` is partly given back by a 0.0002 lower offset | ~1.8 h |
+| 56456903 | **PHASCOGALE ×5 SOLO, no TTA** (5 members × 6 triplets = 30 units ~1.8 h) — a MEASUREMENT, not a score attempt: this member carried weight 0.40 and 0.50 in two shipped blends with an offset that had never been measured | OOF **0.8699** | **0.941** — lands at the TOP of the pre-registered 0.929–0.941 band. **Measured offset +0.0711**, squarely inside the family (bharal +0.0702, bharal-EMA +0.0664, wmil +0.0763). The back-solve range was +0.0592 to +0.0710 and the truth is the BIAS-CORRECTED end, not the raw end I had favoured. **Consequence: the rule's bias is not a constant — it grows with blend size**, +0.0059 on four 2-member blends but **+0.0092** on the 3-member one, so each added member is worth less than the rule implies | ~1.8 h projected |
+| 56443375 | **THREE-WAY SAME-FAMILY BLEND: bharal-cls ×5 (0.40) ⊕ phascogale ×5 (0.40) ⊕ wmil ×5 (0.20)**, rank-mean, rank_scope=all, NO TTA, 15 members × 6 triplets = 90 units ~5.3 h | fold-honest blend OOF **0.8834** vs the shipped 2-way 0.8789 (+0.0045) | **0.946** — **±0.000 vs 56351610. THIRD CONSECUTIVE BLEND AT 0.946.** Implied offset **+0.0626** vs the 2-way's +0.0671: the local gain was absorbed EXACTLY by a lower offset. Across 56351610 → 56410381 → 56443375 local rose +0.0045 and the LB moved **+0.000**, with the implied offset falling −0.0045 in lockstep. **Adding same-family members is now 0 for 3 on the LB.** Every mechanism here was the one that is supposed to transfer (variance reduction, same family, same labels, same offset) and it still returned nothing — so the constraint is not diversity-vs-variance, it is that this family's LB score has stopped responding to local gains of this size. `phascogale`'s offset was never measured solo; back-solving gave +0.059 to +0.071, and the RAW end (+0.059) is what reproduces this result (predicted 0.9446 vs actual 0.946) | ~5.3 h projected, ~9.1 h to score |
+| 56431363 | **BLEND bharal ×5 (0.65) ⊕ ANTECHINUS (0.35)** — the label-free, report-supervised latent on a FROZEN DINOv2-B; the only member ever measured under the 0.80 decorrelation bar (0.755 / 0.751) | latent solo OOF 0.8505; **fold-honest blend 0.8932 vs the shipped blend's 0.8789 = +0.0143** | **0.912** — **−0.034 vs 0.946. CATASTROPHIC.** The implied offset for this blend is **+0.019** against the +0.066 every DINOv2-family blend has shown, i.e. the latent's own family offset is far worse and a 0.35 weight on it dragged the blend down. **Diversity blending is now 0 for 6 here, and this was the strongest possible test of it**: genuinely decorrelated (0.747–0.755, where five CNN encoders all sat at 0.87+), fold-honest weighting, a narrow strength gap (0.8505 vs 0.8688). It still lost 0.034 | ~2.1 h |
+| 56410381 | **BLEND bharal ×5 ⊕ PHASCOGALE ×5** (window-MIL + SUBSET DISTILLATION), rank-mean 0.5/0.5, rank_scope=all, full TTA on the phascogale half only, 110 units | phascogale CV **0.8702** (0.8702/0.8554/0.8817/0.8707/0.8733) vs the wmil it replaces 0.8620; **blend OOF 0.8813 vs the shipped blend's 0.8789 = +0.0024** | **0.946** — **±0.000 vs 56351610**. The 0.0024 local gain did NOT transfer. Subset distillation was +0.0049 (fold 0) and +0.0011 (fold 2) against matched controls, i.e. ~+0.003 mean, and ~0.0024 of that survived into the blend locally but nothing reached the LB. Consistent with the measured pattern that this family transfers roughly a third to a half of a local gain — a +0.0024 blend delta is simply below the LB's resolution | ~6.5 h projected |
+| 56370559 | **BLEND bharal-EMA ×5 ⊕ wmil ×5** (0.6/0.4, rank_scope=all, no TTA, 10 members) — the 0.945 blend with its anchored half replaced by the weight-EMA version | blend OOF **0.8802** (+0.0056 over the EMA solo; the same blend without EMA gained +0.0101) | **0.945** — **±0.000 vs the non-EMA blend 0.945**, −0.001 vs the best 0.946. Landed at the BOTTOM of the pre-registered 0.945–0.946 band. **EMA's +0.002 on the solo (0.939→0.941) did not survive into the blend**: residual correlation rose 0.866 → 0.884, and the overlap between weight averaging and model averaging ate the gain on the LB exactly as it did locally. Both are variance reduction; they are substitutes, not additive | ~3.5 h projected, ~7.5 h to score |
+| 56351610 | **BLEND bharal ×5 ⊕ wmil ×5 + FULL TTA ON THE WMIL HALF ONLY** (`[BLEND+TTA-A]`; bharal single k=6 view, wmil [(k=10,none),(k=6,shift)], 0.6/0.4, rank_scope=all) | — (every component measured: blend OOF 0.8789, wmil TTA +0.004 LB standalone) | **0.946** 🥇 **NEW BEST** (+0.001 vs the same blend without TTA 0.945; +0.002 vs cheap TTA on both halves 0.944). TTA pays on the blend only when it is the measured full policy aimed at the half that can take it; spreading a cheaper policy across both halves lost. 110 units, finished inside the 9 h cap after the 160-unit version (56341143) timed out | ~6.5 h projected, ~7.7 h to score |
+| 56356652 | **BHARAL ×5 + WEIGHT EMA** (5 members, no TTA) — `bharal-cls-ema-cv5`, one flag added to bharal ×5 | CV 0.8749 ± 0.0067, **OOF 0.8746** (+0.0058 vs non-EMA 0.8688, 5/5 folds) | **0.941** (**+0.002** vs bharal ×5 0.939). EMA transfers but at ~35% of its local gain; offset **+0.066** vs non-EMA +0.070. Below the pre-registered ~0.945 projection, and below the 0.945 blend, so blending remains the stronger lever | ~1.8 h projected |
+| 56351618 | **BLEND + TTA both halves at k=(6,4)** (`[BLEND+TTA-B]`) — rebuild of the timed-out 56341143 | — | **0.944** (**−0.001** vs the same blend without TTA 0.945). The cheap policy does not pay: k=4 is below the k_eval=6 these members were scored at, the pre-registered risk. Completed inside the cap (100 units) | ~5.9 h projected |
+| 56338895 | **BHARAL FULL-DATA ×1 + WEIGHT EMA + k-ONLY TTA** — IDENTICAL WEIGHTS to 56337863; the only difference is the inference policy, so the pair isolates TTA on an anchored arm | same model; k-only views [(k=10, none), (k=6, none)] (the pixel-shift view is refused: anchors are fixed in patient mm) | **0.939** (**+0.002** over the same weights without TTA, 0.937). **First measurement of TTA on an anchored arm: the k-only half is worth +0.002, against +0.004 for wmil's FULL two-view policy — i.e. roughly half the gain from half the policy, which is what the variance-reduction reading predicts.** Also: a single full-data member with EMA + k-only TTA now MATCHES the 5-member bharal ensemble (0.939), at ~1/5 the runtime | ~1 h projected |
+| 56337863 | **BHARAL FULL-DATA ×1 + WEIGHT EMA, no TTA** (1 member) — anchored query tokens on the DINOv2-CLS readout, all 4407 studies, weights = uniform average of the EMA (0.999) weights over epochs 14–22; window from bharal's own 5-fold peaks [15,22,17,16,21] (mean 18), NOT wmil's 22–30 | in-sample monitor 0.9394 (trained on these studies); EMA measured on fold 0 = 0.8770 vs 0.8690 live (+0.0080) | **0.937** (+0.002 vs wmil's full-data ×1 **0.935**, the like-for-like single-member reference; −0.002 vs bharal ×5 0.939, i.e. one member recovered 0.998 of the five-member ensemble, against wmil's 0.997). **Efficiency-slot candidate: 0.937 at ~1/5 the runtime of the ×5.** Offset unknown (no held-out score by construction) | ~45 min projected |
+| 56323018 | **BLEND: anchored queries ×5 ⊕ window-MIL ×5** (10 members, rank-mean 0.6/0.4, `rank_scope="all"`, no TTA) | OOF-blend 0.8789 at w=0.4 (+0.0101 vs bharal 0.8688, 5/5 folds, 12/12 labels); members' residual correlation 0.866 | **0.945** 🥇 **NEW BEST — the first cross-family blend in this project to transfer, and the pre-registered reason held.** +0.003 vs the previous best (wmil ×5 + TTA 0.942), +0.006 vs bharal ×5 alone (0.939), +0.007 vs wmil ×5 no-TTA (0.938). Blend offset **+0.066** (0.8789 → 0.945). The five earlier cross-family blends all paired a strong member with a weaker one (diversity-seeking) and returned ≤ 0; this one paired near-equal members (LB 0.939 / 0.938) so the mechanism was VARIANCE REDUCTION, which this project had already measured to transfer. **Rule updated: it is not "cross-family blends do not transfer" — it is "diversity blends do not, variance-reduction blends do"** | projected ~5 h |
+| 56313705 | **ANCHORED QUERY TOKENS ×5 (`bharal-cls-cv5`), DINOv2-CLS base, 5 folds, no TTA** — 12 per-finding learned 3D anchors + radii (anatomical init, discussion 733343); per-token geometry rebuilt at inference from DICOM headers | **CV 0.8691 ± 0.0072, OOF(rank) 0.8688**, hard 0.7062; control `v2-dinobase-frozen6` CV 0.8534 (+0.0157, 5/5); window-MIL ×5 OOF 0.8617 | **0.939** (+0.001 vs window-MIL ×5 no-TTA **0.938**, the like-for-like bar; −0.003 vs the accuracy slot 0.942 which uses TTA). **Offset +0.070** (0.8688 → 0.939) vs window-MIL ×5's +0.076 — so the +0.0071 local edge shrank to +0.001 on the LB: a cross-family offset gap again, the 6th time local ranking overstated LB transfer. First anchored-query ×5 measurement | ~2.5 h |
+| 56302512 | **ANCHORED QUERY TOKENS (`bharal-cls`), DINOv2-CLS base ×1 fold 0, no TTA** — 12 learned query tokens, one per finding, each with a learned 3D anchor + radius in the knee frame (anatomical init from discussion 733343), cross-attending every series' patch tokens with a distance bias; zero-init gate onto the classifier logits. First submission needing per-token 3D geometry at inference (`dualstage/xview_deploy.py`, rebuilt from DICOM headers) | fold-0 holdout 0.8690 (control `v2-dinobase-frozen6` fold 0 0.8505, +0.0185); coord-permutation control −0.0286 | **0.924** (+0.006 vs `56174562` window-MIL fold 0 = 0.918, the like-for-like single-fold comparator; **above the pre-registered 0.915–0.922 band**). CLS-family single-fold offset = **+0.055** (0.8690 → 0.924) vs window-MIL single-fold +0.053 — so the anchored-query gain transfers roughly 1:1 rather than being headroom. NOTE: duplicated as 56302509 (same run, wasted slot) | ~30 min |
+| 56278159 | **QWEN3.8 RUBRIC LABELS (`certainty_soft`), window-MIL ×1 full-data, no TTA** — locally-extracted rubric-grade labels (frozen prompt 3d6c9fef, 4,407 reports, 0 parse failures), 12,427 unmentioned cells masked; identical recipe/seed to 56177732 | in-sample 0.8129 (monitor, OLD labels); gold label-level 0.8591 vs v2 0.8700 (CI spans 0) | **0.892** (−0.043 vs 0.935 — far below the pre-registered <0.931 "does not transfer" band. **The label direction is closed: 4 independent nulls.** Targets went 0.3491 → 0.1561 mean; sparser positives rank the hidden test much worse) | ~45 min |
+| 56264018 | **ORIBI LABELS, window-MIL ×1 full-data, no TTA** — identical recipe/seed to 56177732; only the training label table changed (v2 report levels remapped per finding to gold-calibrated P(rubric+ \| level), Beta-shrunk k=4, ordinal PAV) | in-sample 0.9417 (monitor, scored on the OLD labels; reference 0.9566) | **0.934** (−0.001 vs 56177732's 0.935 — inside the inconclusive band; the calibration-only relabel does NOT transfer) | ~45 min |
+| 56248206 | **wmil ×5 + TTA + markhor ×5 blend** (0.8/0.2 rank, global ranking `rank_scope="all"`) | CV 0.8737 vs wmil+TTA 0.8679 (+0.0058, 5/5) | **0.942** (±0.000 vs 56129528: 5th cross-family blend without LB gain, even with the +~0.001 global-ranking fix) | projected ~4.7 h |
+| 56248157 | **tenrec band** (wmil ×5 k6 + cross-plane consensus stacker on band slices), no TTA | OOF 0.8765 (+0.0148 vs k6) | **0.923** (−0.015 vs wmil ×5 no-TTA 0.938). CONFOUND: `infer_tenrec` leaves studies unprocessed after TIME_BUDGET at 0.5; band was the costliest (projected 6.3–7.2 h, T4 speed never measured) | projected 6.3–7.2 h |
+| 56248116 | **tenrec step3** (same, every 3rd slice), no TTA | OOF 0.8744 (+0.0127 vs k6) | **0.934** (−0.004 vs 0.938; stackers fit on derived-label OOF lose on LB, like kNN / label-noise) | projected ~5.1 h |
+| 56223754 | **binturong ×5 + markhor ×5 blend** (rank avg, w3D 0.2), no TTA | OOF-blend CV 0.8721 (+0.0059 vs binturong, 5/5) | **0.938** (−0.001 vs binturong: 4th cross-family blend that did not transfer) | projected ~3.6–3.8 h |
+| 56223850 | **markhor ×5 (3D lift) + diag3 grid TTA** | no-TTA OOF 0.8346 | **0.899** (TTA +0.000) | projected ~1.2–1.4 h |
+| 56223710 | **markhor ×5 (3D lift)**, no TTA — frozen DINOv2-B PCA-128 tokens lifted to a 32³ grid by DICOM geometry, 3D CNN | OOF 0.8346 (CV 0.8348) | **0.899** (offset +0.064; the 3D family offset is smaller than window-MIL's +0.074) | projected ~1.0–1.2 h |
+| 56220154 | **binturong ×5 + TTA** (wmil TTA policy) | no-TTA OOF 0.8658 | **0.935** (TTA −0.004 on this system) | projected ~7.5 h |
+| 56220130 | **binturong ×5** (DINOv2-B + TIPSv2-B window-MIL fusion), no TTA | OOF 0.8658 (CV 0.8662, 5/5 over wmil) | **0.939** (+0.001 vs wmil ×5 no-TTA 0.938; offset +0.073) | projected ~3.1 h |
+| 56177732 | **window-MIL ×1 FULL-DATA** (all 4407 studies, weight average of epochs 22–30), no TTA — efficiency candidate | no held-out score (in-sample 0.9566) | **0.935** (+0.017 vs single fold 0.918; −0.003 vs ×5 0.938) | same as ×1 (~45 min projected) |
+| 56174562 | **window-MIL ×1 (fold 0 of the 56129452 package), no TTA** — efficiency candidate | fold-0 holdout 0.8649 | **0.918** (−0.020 vs ×5 0.938) | projected ~45 min vs ~1.8 h |
+| 56173040 | window-MIL + TTA **report-text distillation** λ=0.05, **2 members only** (folds 0,2) | folds 0,2 mean 0.8698 (= control); TTA local not measured | **0.926** (−0.016 vs 56129528's 0.942 — confounded: 2 vs 5 members; TTA +0.005 over 56173031) | — |
+| 56173031 | window-MIL, no TTA, **report-text distillation** λ=0.05, **2 members only** (folds 0,2) | folds 0,2 mean 0.8698 (= control) | **0.921** (−0.017 vs 56129452's 0.938 — confounded: 2 vs 5 members) | — |
+| 56167461 | window-MIL ×5 + TTA **trained on Qwen-mix labels** (0.7 published + 0.3 Qwen3-14B) | OOF+TTA 0.8699 (CV 0.8701) | **0.941** (−0.001 vs 56129528's 0.942; offset +0.071 vs +0.074) | — |
+| 56167458 | window-MIL ×5, no TTA, **trained on Qwen-mix labels** | OOF 0.8644 (CV 0.8646) | **0.937** (−0.001 vs 56129452's 0.938; offset +0.073 vs +0.076) | — |
+| 56158545 | window-MIL ×5 + TTA **retrained with label-noise down-weighting** (2,646 flagged cells) | OOF+TTA 0.8696 (CV 0.8654) | **0.938** (−0.004 vs 0.942 despite +0.0019 OOF, 5/5 folds; offset +0.068 vs +0.074) | — |
+| 56149885 | window-MIL ×5 + TTA + **kNN memory readout** (25 % memory, rank-blend w=1) | OOF 0.8789 | **0.941** (−0.001 vs 0.942; offset +0.062) | — |
+| 56144072 | window-MIL ×5 + TTA + frozen **V-JEPA-L** probe blend, w=0.2 | OOF 0.8737 | **0.937** (−0.005 vs 0.942; offset +0.063) | — |
+| 56144071 | window-MIL ×5 + TTA + frozen **DINOv2-L** probe blend, w=0.2 | OOF 0.8730 | **0.937** (−0.005 vs 0.942; offset +0.064) | — |
+| **56129528** | **window-MIL ×5 + TTA** (mlp head, top-32→max; k10 ⊕ k6-shift) | OOF 0.8677 | **0.942** 🥇 | measure on next check |
+| **56129452** | **window-MIL ×5, no TTA** (k_eval=6) | OOF 0.8617 | **0.938** | ~2.7× cheaper than +TTA |
+| 55576730 | base ×5 + TTA (k_eval=10 ⊕ 5% shift) | CV 0.8561 | 0.923 | ~4.7 h |
 | 55571657 | base ×5 | CV 0.8534 | 0.921 | – |
 | 55571658 | DINOv2 blend small+base, 10 members | OOF **0.8613** | 0.921 | – |
 | 55561942 | small ×5 | OOF 0.8486 | 0.915 | – |
@@ -243,12 +300,41 @@ LB, a *worse* result. That trade now matters twice.
 | 55647621 | **RADIOv4-H ×1, fold 1** (check) | 0.8446 | **0.901** | ~1.9 h |
 | 55543624 | 4-system blend, 20 members | OOF 0.8530 | 0.895 | – |
 
-**Two final slots serve BOTH prize tracks.** Current pair: accuracy = `base ×5 + TTA` (0.923);
-efficiency = `small ×1` (0.899, local efficiency score −1.9307).
+**Two final slots serve BOTH prize tracks.** Current pair: accuracy = `window-MIL ×5 + TTA`
+(**0.942**); efficiency candidate = **`window-MIL ×1 FULL-DATA, no TTA` (56177732, 0.935, ~45 min projected)** — recovers 0.017 of the 0.020 single-model loss at single-model runtime; supersedes `window-MIL ×5, no TTA` (0.938, ~1.8 h) and `small ×1` (0.899) — decide
+once the wmil notebooks' wall-clocks are read off Kaggle (+0.001 AUC ≈ 72 s on that track).
+
+### 🔴 2026-09-10 — window-MIL is the new best system, +0.019 LB over the previous best
+Window-MIL (score every DINOv2 patch → top-32 mean of window probabilities per series → MAX
+over series; replaces the CLS readout) measured **OOF 0.8617 → LB 0.938** and with TTA
+**0.8677 → 0.942**. Its proxy→LB offset is **+0.076 / +0.074** — larger than the DINOv2-CLS
+family's +0.066/+0.068. TTA's local +0.0059 delivered **+0.004 on the LB** (~70%), consistent
+with the "variance reduction transfers, diversity does not" rule. Control for all
+3D-aggregation arms: `wmil-mlp-cv5`.
+
+### 🔴 OFFSET, NOT DIVERSITY — measured 2026-09-21, supersedes the decorrelation framing
+Every member has a stable local→LB **offset** (LB minus its own OOF), and it is a property of what the member was
+trained on: `bharal-cls-cv5` **+0.0702**, `wmil-mlp-cv5` **+0.0763**, `bharal-cls-ema-cv5` **+0.0664**.
+**A blend's LB ≈ its local score + the weighted mean of its members' offsets, MINUS a bias that grows with the
+number of members** (measured 2026-09-22 once `phascogale`'s offset was finally measured solo at +0.0711):
+**+0.0059 over four 2-member blends, +0.0092 over the 3-member blend.** Adding members buys less than the
+raw rule says, which is the arithmetic behind three consecutive 0.946s. The earlier note that it predicts both blends whose
+answer we know to within +0.006 (shipped blend: predicted 0.952 vs actual 0.946; EMA blend: 0.951 vs 0.945; it
+overpredicts consistently).
+
+**This is why `antechblend` lost 0.034** (local 0.8932 → LB 0.912). The label-free latent is supervised by REPORT
+TEXT, and our local labels were DERIVED from report text, so it agrees with the local target by construction and
+with the radiologist annotations much less: implied offset **+0.019** against the family's +0.066. It had never
+been submitted alone, so its offset was never measured before it was given weight 0.35.
+
+**RULE: never give blend weight to a member whose own offset has not been measured by a solo submission.**
+The old "residual correlation < 0.80" bar was measuring the wrong thing — two seeds of the SAME model correlate
+at **0.950** and still blend to +0.0031, while a genuinely decorrelated member (0.747) lost 0.034. Diversity
+blending is 0/6 here; same-offset variance reduction has transferred every time.
 
 ### 🔴 The three governing facts
-1. **Never rank across architecture families on OOF.** Measured twice: DINOv2 offset
-   **+0.066/+0.068**, baseline family **+0.042**. The 5-system blend had the *best* OOF and the
+1. **Never rank across architecture families on OOF.** Measured three times: window-MIL
+   **+0.076/+0.074**, DINOv2-CLS **+0.066/+0.068**, baseline family **+0.042**. The 5-system blend had the *best* OOF and the
    *second-worst* LB. Rule that held to 0.002: `LB ≈ OOF + Σ wᵢ·offsetᵢ`. **Ensemble only within
    the DINOv2 family** until another family's offset is measured.
 2. **Model-diversity averaging does not transfer; variance reduction does.** Three blends gained

@@ -212,6 +212,11 @@ def main() -> None:
     # code change (e.g. build_member's alias tolerance) can silently fail to ship.
     shutil.copytree(PROJECT / "src" / "dualstage", code_ds / "src" / "dualstage",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # `lift3d` carries the DICOM geometry and the canonical knee frame. `dualstage.xview` /
+    # `xview_deploy` import it to place every patch token in patient mm, which the anchored query arms need AT
+    # INFERENCE. Omitting it cost one failed Kaggle run (ModuleNotFoundError at the fingerprint check).
+    shutil.copytree(PROJECT / "src" / "lift3d", code_ds / "src" / "lift3d",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copy(PROJECT / "src" / "thread_guard.py", code_ds / "src" / "thread_guard.py")
     shutil.copy(PROJECT / "docs" / "baseline_kernel_map.md", code_ds / "baseline_kernel_map.md")
 

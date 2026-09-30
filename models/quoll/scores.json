@@ -1,0 +1,33 @@
+{
+ "train": null,
+ "cv_overall": 0.8002090191363732,
+ "cv_sd": 0.0,
+ "oof_pooled_rank": 0.8002090191363732,
+ "oof_pooled_raw": 0.8002090191363732,
+ "cv_per_fold": {
+  "fold0": 0.8002090191363732
+ },
+ "cv_per_label": {
+  "ACL": 0.7656010656010654,
+  "MCL": 0.7561829632302293,
+  "Medial Meniscus": 0.7824907789108267,
+  "Lateral Meniscus": 0.7886205443422409,
+  "Medial OA": 0.8196253295193227,
+  "Lateral OA": 0.7922746057181412,
+  "PF OA": 0.7408602705773004,
+  "Effusion": 0.8231667748215443,
+  "Synovitis": 0.8325307879149444,
+  "Baker's": 0.8396783765167168,
+  "Contusion": 0.8031732972909442,
+  "Fracture": 0.8583034351932038
+ },
+ "hard": 0.6306902542957877,
+ "typical": 0.8144630639767029,
+ "n_holdout": 881,
+ "n_hard": 79,
+ "coverage": "1 folds",
+ "best_epochs": {
+  "fold0": 44
+ },
+ "wall_time_s": 4551
+}

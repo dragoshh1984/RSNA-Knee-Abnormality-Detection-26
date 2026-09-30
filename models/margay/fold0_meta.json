@@ -1,0 +1,199 @@
+{
+ "arm": "margay",
+ "run": "margay",
+ "fold": 0,
+ "params": 120652,
+ "n_train": 3526,
+ "n_val": 881,
+ "init_loss": 0.503982424736023,
+ "init_loss_expected": 0.49386733770370483,
+ "init_mean_prob": 0.5383388996124268,
+ "init_note": "pangolin's default head init (not zero-init), kept for fidelity; expectation shown is p=0.5",
+ "clip": 5.0,
+ "groups": {
+  "proj": 33280,
+  "slot_emb": 1536,
+  "win_head": 68876,
+  "meta_mlp": 16960
+ },
+ "arch": [
+  {
+   "name": "proj.0",
+   "type": "LayerNorm",
+   "out_shape": null,
+   "n_params": 256
+  },
+  {
+   "name": "proj.1",
+   "type": "Linear",
+   "out_shape": null,
+   "n_params": 33024
+  },
+  {
+   "name": "proj.2",
+   "type": "GELU",
+   "out_shape": null,
+   "n_params": 0
+  },
+  {
+   "name": "meta_mlp.0",
+   "type": "Linear",
+   "out_shape": null,
+   "n_params": 320
+  },
+  {
+   "name": "meta_mlp.1",
+   "type": "GELU",
+   "out_shape": null,
+   "n_params": 0
+  },
+  {
+   "name": "meta_mlp.2",
+   "type": "Linear",
+   "out_shape": null,
+   "n_params": 16640
+  },
+  {
+   "name": "drop",
+   "type": "Dropout",
+   "out_shape": null,
+   "n_params": 0
+  },
+  {
+   "name": "win_head.head.0",
+   "type": "Linear",
+   "out_shape": null,
+   "n_params": 65792
+  },
+  {
+   "name": "win_head.head.1",
+   "type": "GELU",
+   "out_shape": null,
+   "n_params": 0
+  },
+  {
+   "name": "win_head.head.2",
+   "type": "Linear",
+   "out_shape": null,
+   "n_params": 3084
+  }
+ ],
+ "label_src": "read_labels(); 58/4407 studies fully annotated (gold)",
+ "config": {
+  "folds": "0",
+  "epochs": "60",
+  "patience": "60",
+  "batch": "4",
+  "eval_batch": "16",
+  "lr": "0.000141",
+  "wd": "0.02",
+  "clip": "5.0",
+  "slot_drop": "0.2",
+  "k_train": "4",
+  "k_eval": "6",
+  "topk": "32",
+  "workers": "4",
+  "uw_every": "200",
+  "seed": "2026",
+  "probe": "False",
+  "lr_range": "False",
+  "lr_min": "1e-05",
+  "lr_max": "0.1",
+  "lr_range_steps": "400",
+  "name": "None",
+  "gpu_limit_mib": "30500",
+  "tokens": "/home/babi/projects/rsna-knee-abnormality-2026/cache/lift3d_tokens_dinob_pca128",
+  "out": "models/margay"
+ },
+ "parity": {
+  "a_sampler_mismatches": 0,
+  "b_head_parity": {
+   "studies": [
+    "1.2.826.0.1.3680043.8.498.10201660732108909756259359440298787775",
+    "1.2.826.0.1.3680043.8.498.12242172267695588655664456078003635837",
+    "1.2.826.0.1.3680043.8.498.56188634971310070481285525830793231849",
+    "1.2.826.0.1.3680043.8.498.81790990482142045640192729399175106255"
+   ],
+   "series": 18,
+   "windows_per_series": 3456,
+   "max_abs_logit_diff": 0.0,
+   "max_abs_prob_diff": 0.0,
+   "pass": true
+  },
+  "c_token_source": {
+   "windows": 62208,
+   "cosine_median": 0.9999952849580808,
+   "cosine_p05": 0.9998677508520358,
+   "rel_l2_median": 0.0031023825271714626,
+   "frac_triplets_dicom_adjacent": 0.9814814814814815,
+   "pca_components": 128
+  },
+  "verdict": "PASS",
+  "seconds": 27
+ },
+ "probes": {
+  "eval_path": {
+   "recorded_best": 0.8078459487210717,
+   "reproduced": 0.8078459487210717,
+   "abs_diff": 0.0,
+   "max_abs_pred_diff_vs_preds_val": 2.9787445066098428e-08,
+   "pass": true
+  },
+  "collapse": {
+   "per_label_val_pred_std": {
+    "ACL": 0.17932496964931488,
+    "MCL": 0.12648442387580872,
+    "Medial Meniscus": 0.18528404831886292,
+    "Lateral Meniscus": 0.13759028911590576,
+    "Medial OA": 0.22639824450016022,
+    "Lateral OA": 0.17570428550243378,
+    "PF OA": 0.19672951102256775,
+    "Effusion": 0.2127222716808319,
+    "Synovitis": 0.16033245623111725,
+    "Baker's": 0.21199552714824677,
+    "Contusion": 0.21402239799499512,
+    "Fracture": 0.145661398768425
+   },
+   "labels_std_below_1e-3": 0
+  },
+  "geometry_shuffle": "not applicable (margay has no geometry)",
+  "slot_drop": {
+   "SAG_FLUID_FS": {
+    "auc_without": 0.804177317832535,
+    "auc_with_same_studies": 0.8078459487210717,
+    "delta": -0.0036686308885367502,
+    "n_studies_with_slot": 818
+   },
+   "COR_FLUID_FS": {
+    "auc_without": 0.7978089297051776,
+    "auc_with_same_studies": 0.8078459487210717,
+    "delta": -0.010037019015894155,
+    "n_studies_with_slot": 857
+   },
+   "AX_FLUID_FS": {
+    "auc_without": 0.7898439960954889,
+    "auc_with_same_studies": 0.8078459487210717,
+    "delta": -0.018001952625582796,
+    "n_studies_with_slot": 877
+   },
+   "SAG_FLUID_NOFS": {
+    "auc_without": 0.8073058106763673,
+    "auc_with_same_studies": 0.8078459487210717,
+    "delta": -0.0005401380447044302,
+    "n_studies_with_slot": 558
+   },
+   "COR_T1": {
+    "auc_without": 0.808902447124035,
+    "auc_with_same_studies": 0.8078459487210717,
+    "delta": 0.0010564984029632907,
+    "n_studies_with_slot": 581
+   },
+   "SAG_T1": {
+    "auc_without": 0.8073496868721127,
+    "auc_with_same_studies": 0.8078459487210717,
+    "delta": -0.000496261848959012,
+    "n_studies_with_slot": 369
+   }
+  }
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "cv_mean": 0.808245466975021,
+ "cv_sd": 0.011232046330053992,
+ "per_fold": {
+  "fold0": 0.7991424145116803,
+  "fold1": 0.7914966712716538,
+  "fold2": 0.8203243031557206,
+  "fold3": 0.8187830268621351,
+  "fold4": 0.8114809190739152
+ },
+ "epochs": 40,
+ "img": 336,
+ "slices": null,
+ "seed": 2026,
+ "variant": {
+  "design": "stage2-bank",
+  "variant": "FGATE",
+  "desc": "paired bank: learned per-triplet/channel gate (slot-conditioned), R0 pooling",
+  "bank": "featbank_dinov2b_pre_mpatch",
+  "bank2": "featbank_tipsv2b_pre_mpatch",
+  "seeds": "2026-2030 (5)",
+  "registered_seed": 2026,
+  "cv_seed_sd": 0.0005401284845496898,
+  "oof_seed_mean": 0.8079766024698112,
+  "hard_seed0": 0.6184028843526942,
+  "typical_seed0": 0.8227178329729784,
+  "params_k": 681.036
+ }
+}

@@ -149,19 +149,86 @@ def slot_meta_from_headers(studies, slot_map, n_slot: int) -> np.ndarray:
     return out
 
 
+def resolve_encoder_spec(spec: str, package_dir: Path, cfg: dict) -> str:
+    """``tips:<hf repo>`` -> ``tips:<snapshot shipped inside the package>`` when one is vendored.
+
+    TIPSv2 is not a timm model: its tower is built from the checkpoint's own `image_encoder.py`
+    + `config.json` + a safetensors file (see `tips_encoder.py`), and Kaggle has no internet to
+    fetch them. A package therefore ships the snapshot next to its checkpoints and names the
+    folder in the member config (`tips_snapshot`). The path is resolved relative to the package
+    directory, which is itself discovered by walking the mount — never a hardcoded path.
+    Every other spec is returned unchanged.
+    """
+    if not spec or not str(spec).startswith("tips:"):
+        return spec
+    import os
+    # The tower module tries to import xFormers at import time and uses it for its attention
+    # only when the SDPA patch is off; training ran with the SDPA patch and without xFormers.
+    # Disabling it keeps the import identical to training and immune to a broken xFormers build.
+    os.environ.setdefault("XFORMERS_DISABLED", "1")
+    rel = cfg.get("tips_snapshot")
+    if not rel:
+        return spec                      # local run: HF repo id / cache, exactly as trained
+    snap = Path(package_dir) / rel
+    for f in ("config.json", "image_encoder.py", "model.safetensors"):
+        if not (snap / f).is_file():
+            raise FileNotFoundError(f"TIPSv2 snapshot {snap} is missing {f}")
+    return f"tips:{snap}"
+
+
 def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
     """Reconstruct StudyNetV2 for one fold and load its weights.
 
     ``pretrained=False`` — the checkpoint carries every weight, and Kaggle has no internet
-    to fetch a timm hub download from.
+    to fetch a timm hub download from. (A TIPSv2 tower is still built from its vendored
+    snapshot, whose weights the checkpoint then overwrites.)
     """
     from .v2model import StudyNetV2
 
-    model = StudyNetV2(backbone=cfg["backbone"], pretrained=False,
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    # Window-MIL replaces the CLS readout with a per-patch head, so it changes which modules
+    # exist. Prefer the manifest, fall back to the checkpoint (older checkpoints predate the
+    # field and correctly default to False). Getting this wrong is loud, not silent: the
+    # strict-ish load below raises on the unexpected `win_head.*` tensors.
+    wmil = bool(cfg.get("window_mil", ck.get("window_mil", False)))
+    # Two-encoder fusion (binturong): also architecture, carried by the checkpoint since
+    # 2026-09-12. Only passed when present, so every older member is constructed exactly as before.
+    pkg_dir = Path(ckpt_path).parent
+    fusion_kw = {}
+    backbone2 = str(cfg.get("backbone2", ck.get("backbone2", "")) or "")
+    if backbone2:
+        fusion_kw = dict(
+            backbone2=resolve_encoder_spec(backbone2, pkg_dir, cfg),
+            fusion=str(cfg.get("fusion", ck.get("fusion", ""))),
+            fusion_aux=float(cfg.get("fusion_aux", ck.get("fusion_aux", 0.0))),
+            fusion_drop=float(cfg.get("fusion_drop", ck.get("fusion_drop", 0.0))))
+    # Anchored query tokens (NEXT_STEPS_queries.md): architecture, so it must travel with the weights. The
+    # checkpoint's `xview` dict is written by train_v2_folds; the manifest may override it like every other field.
+    xv = cfg.get("xview", ck.get("xview")) or {}
+    xv_kw = {}
+    if xv.get("lq"):
+        xv_kw = dict(xview_tokens=True, xv_lq=str(xv["lq"]), xv_lq_join=str(xv.get("lq_join", "add")),
+                     xv_lq_d=int(xv.get("lq_d", 256)), xv_lq_heads=int(xv.get("lq_heads", 4)),
+                     xv_lq_sigma_focal_mm=float(xv.get("lq_sigma_focal_mm", 15.0)),
+                     xv_lq_sigma_diffuse_mm=float(xv.get("lq_sigma_diffuse_mm", 40.0)),
+                     xv_lq_anchor_init=str(xv.get("lq_anchor_init", "anatomical")),
+                     xv_lq_anchor_spread_mm=float(xv.get("lq_anchor_spread_mm", 35.0)),
+                     xv_seed=int(xv.get("seed", 2026)))
+    model = StudyNetV2(backbone=resolve_encoder_spec(cfg["backbone"], pkg_dir, cfg), pretrained=False,
                        img=int(cfg.get("img", 336)),
                        use_meta=bool(cfg.get("meta", True)),
-                       n_meta=int(cfg.get("n_meta", len(META_COLS)))).to(dev)
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                       n_meta=int(cfg.get("n_meta", len(META_COLS))),
+                       window_mil=wmil,
+                       window_head=str(cfg.get("window_head",
+                                               ck.get("window_head", "linear"))),
+                       window_topk=int(cfg.get("window_topk",
+                                               ck.get("window_topk", 32))),
+                       window_zsmooth=str(cfg.get("window_zsmooth",
+                                                  ck.get("window_zsmooth", "")) or ""),
+                       window_depth=str(cfg.get("window_depth",
+                                                ck.get("window_depth", "")) or ""),
+                       series_moments=bool(cfg.get("series_moments", ck.get("series_moments", False))),
+                       **fusion_kw, **xv_kw).to(dev)
     # A LoRA member's state dict carries adapter tensors that only exist once the Linear
     # layers have been wrapped, so the wrapping has to happen BEFORE the load. The recipe
     # travels in the checkpoint itself (and may be overridden by the manifest), because the
@@ -184,7 +251,11 @@ def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
     # the alias copies; loading the canonical path fills the aliased modules by identity, so
     # their absence here is expected and inert. Anything else missing is a real error.
     ALIAS = ("encoder.blocks.", "encoder.norm.")
-    real_missing = [k for k in missing if not k.startswith(ALIAS)]
+    # `xv_lq.anchor_anatomical_mm` is a CONSTANT lookup (the anatomical table of that query row) added on
+    # 2026-09-17 with the random/frozen anchor-init controls; checkpoints written before it do not carry it, and
+    # the freshly built module already holds the correct values, so its absence is inert. Every other key is real.
+    CONST = ("xv_lq.anchor_anatomical_mm",)
+    real_missing = [k for k in missing if not k.startswith(ALIAS) and k not in CONST]
     if real_missing or unexpected:
         raise RuntimeError(f"{ckpt_path.name}: state_dict mismatch — "
                            f"missing {real_missing[:6]}, unexpected {list(unexpected)[:6]}")
@@ -220,12 +291,46 @@ def shift_uint8(x: torch.Tensor, dx: float = 0.05, dy: float = 0.05) -> torch.Te
 
 # The measured TTA policy: (k_eval, transform). +0.0041 mean, 5/5 folds, over 19 tricks tested.
 TTA_VIEWS = [(10, None), (6, shift_uint8)]
+# The anchored query arms carry per-token 3D coordinates, and a pixel transform moves the pixels while the anchors
+# stay put -- that pairing was never measured and is refused below. Changing k_eval does NOT move pixels: it draws a
+# different set of triplet centres, and the geometry is recomputed per view, so this half of the policy is valid as
+# is. Same variance-reduction mechanism, half the views.
+TTA_VIEWS_K_ONLY = [(10, None), (6, None)]
+
+
+def fingerprint_forward(model, dev, img: int, k: int = 2, n_slot: int = 6):
+    """Deterministic forward on a fixed synthetic study -> logits (1, n_target).
+
+    THE one implementation, used by `scripts/package_v2_weights.fingerprint` (which records the value) and by
+    `kaggle_v2._check_fingerprint` (which verifies it). They lived apart and drifted the moment the xview arms
+    needed geometry: the recorded side was taught to build it, the verifying side was not, and the Kaggle run
+    died at member load with "row 'anchor' needs xgeo".
+    """
+    import numpy as _np
+
+    from .v2data import META_COLS
+
+    g = torch.Generator().manual_seed(1234)
+    imgs = torch.randint(0, 255, (1, n_slot, int(k), 3, img, img), generator=g, dtype=torch.uint8)
+    present = torch.ones(1, n_slot, dtype=torch.bool)
+    meta = torch.zeros(1, n_slot, len(META_COLS))
+    kw = {}
+    if getattr(model, "_xv_any", False):
+        from . import xview
+
+        geom = xview.synthetic_geometry(n_studies=1, nd=24)
+        bg = geom.batch_geometry(_np.zeros(1, _np.int64), _np.tile(_np.arange(int(k)), (1, n_slot, 1)), None,
+                                 _np.ones((1, n_slot), bool), int(k))
+        kw["xgeo"] = {"xyz": bg.xyz.to(dev), "ok": bg.ok.to(dev)}
+    with torch.no_grad():
+        return model(imgs.to(dev), present.to(dev), meta.to(dev), **kw).float().cpu()
 
 
 @torch.no_grad()
 def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
                    batch: int = 4, n_target: int = 12, tta: bool = False,
-                   precision: str = "fp32") -> np.ndarray:
+                   precision: str = "fp32", xgeo=None, tta_policy: str = "auto",
+                   tta_views=None) -> np.ndarray:
     """(len(idx), n_target) probabilities.
 
     ``precision`` defaults to **fp32**, and that default is not casual. Under autocast fp16 the
@@ -253,7 +358,20 @@ def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
     #
     # Probabilities are averaged rather than ranks: measured difference between the two rules is
     # +0.00013, and prob-averaging works per batch whereas ranking would be chunk-local.
-    views = TTA_VIEWS if tta else [(k_eval, None)]
+    if tta_views is not None:
+        # Explicit per-call policy. Needed to fit the 9 h cap: the blend at 10 members x 16 triplets projects to
+        # 9.4 h at our measured 0.059 h per member-triplet, and submission 56341143 duly returned no score.
+        views = list(tta_views)
+        if xgeo is not None and any(t is not None for _, t in views):
+            raise NotImplementedError("a pixel transform is not valid for an arm with fixed per-token anchors")
+    elif tta_policy not in ("auto", "full", "k_only"):
+        raise ValueError(f"tta_policy must be auto|full|k_only, got {tta_policy!r}")
+    elif not tta:
+        views = [(k_eval, None)]
+    elif tta_policy == "k_only" or (tta_policy == "auto" and xgeo is not None):
+        views = TTA_VIEWS_K_ONLY          # anchored arms: the pixel-transform view is not valid for them
+    else:
+        views = TTA_VIEWS
 
     for b0 in range(0, len(idx), batch):
         sel = idx[b0:b0 + batch]
@@ -261,8 +379,15 @@ def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
         meta = torch.from_numpy(META[sel]).to(dev) if META is not None else None
         acc = None
         for k_v, tf in views:
-            imgs = torch.from_numpy(load_triplets(C, ND, sel, k_v, False, rng)).to(dev)
+            # xview arms need the triplet centres this draw used, to place every token in patient mm.
+            cen = np.full((len(sel), M.shape[1], k_v), -1, np.int64) if xgeo is not None else None
+            imgs = torch.from_numpy(load_triplets(C, ND, sel, k_v, False, rng, centres_out=cen)).to(dev)
+            geo = xgeo(sel, cen, M[sel] > 0.5, k_v) if xgeo is not None else None
             if tf is not None:
+                if xgeo is not None:
+                    # A TTA transform moves pixels under fixed coordinates; the anchored arms were never
+                    # measured that way, so refuse rather than score a mismatched pair.
+                    raise NotImplementedError("TTA transforms are not wired for the xview arms")
                 imgs = tf(imgs)
             # cache_enabled=False is not optional here. autocast keeps an fp16 shadow copy of
             # every weight it casts; five resident RADIO members are 12.2 GB of fp32 weights on
@@ -272,13 +397,13 @@ def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
             # numerics identical to the fp32-vs-fp16 agreement measured on fold 1.
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_half,
                                 cache_enabled=False):
-                logits = model(imgs, present, meta)
+                logits = model(imgs, present, meta) if geo is None else model(imgs, present, meta, xgeo=geo)
             if not torch.isfinite(logits).all():
                 raise RuntimeError(f"non-finite logits at inference (precision={precision}) — "
                                    f"this configuration is not safe for these weights")
             p = torch.sigmoid(logits.float()).cpu().numpy()
             acc = p if acc is None else acc + p
-            del imgs, logits
+            del imgs, logits, geo
         out[b0:b0 + len(sel)] = acc / len(views)
         del present, meta
     return out

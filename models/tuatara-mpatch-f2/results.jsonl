@@ -1,0 +1,5 @@
+{"variant": "FSUM", "seed": 0, "fold": 2, "val": 0.8143610910182733, "best_epoch": 36, "train": 0.8264296673810668, "val_ablate_b1": 0.789516075235103, "val_ablate_b2": 0.7912052657133789}
+{"variant": "FSUM", "seed": 1, "fold": 2, "val": 0.8145834687863144, "best_epoch": 38, "train": 0.8361112183866037, "val_ablate_b1": 0.7868063409095295, "val_ablate_b2": 0.7928008238720392}
+{"variant": "FSUM", "seed": 2, "fold": 2, "val": 0.8120323507840671, "best_epoch": 40, "train": 0.8223046071134031, "val_ablate_b1": 0.7837109587603489, "val_ablate_b2": 0.7904024596563795}
+{"variant": "FSUM", "seed": 3, "fold": 2, "val": 0.8154219708430458, "best_epoch": 40, "train": 0.8397344125663815, "val_ablate_b1": 0.7882832360747686, "val_ablate_b2": 0.7919367646112666}
+{"variant": "FSUM", "seed": 4, "fold": 2, "val": 0.8142721643707046, "best_epoch": 36, "train": 0.8314529059311929, "val_ablate_b1": 0.7886028346768827, "val_ablate_b2": 0.7916555371453238}

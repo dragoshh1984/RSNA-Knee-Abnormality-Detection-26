@@ -1,0 +1,98 @@
+[
+ {
+  "label": "ACL",
+  "prevalence": 0.2763784887678693,
+  "cand_false_neg": 177,
+  "cand_false_pos": 623,
+  "frac_flagged_0.3": 0.10755616065350579,
+  "conf_delta_flagged_minus_clean": 0.11962860822677612
+ },
+ {
+  "label": "MCL",
+  "prevalence": 0.17199909235307465,
+  "cand_false_neg": 243,
+  "cand_false_pos": 441,
+  "frac_flagged_0.3": 0.06716587247560699,
+  "conf_delta_flagged_minus_clean": 0.12945842742919922
+ },
+ {
+  "label": "Medial Meniscus",
+  "prevalence": 0.5312003630587702,
+  "cand_false_neg": 65,
+  "cand_false_pos": 920,
+  "frac_flagged_0.3": 0.11822101202632176,
+  "conf_delta_flagged_minus_clean": 0.06179732084274292
+ },
+ {
+  "label": "Lateral Meniscus",
+  "prevalence": 0.25277966870887225,
+  "cand_false_neg": 213,
+  "cand_false_pos": 596,
+  "frac_flagged_0.3": 0.09711822101202632,
+  "conf_delta_flagged_minus_clean": 0.12352877855300903
+ },
+ {
+  "label": "Medial OA",
+  "prevalence": 0.36578171091445427,
+  "cand_false_neg": 182,
+  "cand_false_pos": 724,
+  "frac_flagged_0.3": 0.09257998638529612,
+  "conf_delta_flagged_minus_clean": 0.1236867904663086
+ },
+ {
+  "label": "Lateral OA",
+  "prevalence": 0.24551849330610392,
+  "cand_false_neg": 276,
+  "cand_false_pos": 527,
+  "frac_flagged_0.3": 0.08509189925119129,
+  "conf_delta_flagged_minus_clean": 0.19845366477966309
+ },
+ {
+  "label": "PF OA",
+  "prevalence": 0.4511005218969821,
+  "cand_false_neg": 347,
+  "cand_false_pos": 832,
+  "frac_flagged_0.3": 0.11277513047424552,
+  "conf_delta_flagged_minus_clean": 0.023418426513671875
+ },
+ {
+  "label": "Effusion",
+  "prevalence": 0.6015429997730882,
+  "cand_false_neg": 159,
+  "cand_false_pos": 1115,
+  "frac_flagged_0.3": 0.11572498298162015,
+  "conf_delta_flagged_minus_clean": 0.034033894538879395
+ },
+ {
+  "label": "Synovitis",
+  "prevalence": 0.13410483321987746,
+  "cand_false_neg": 267,
+  "cand_false_pos": 296,
+  "frac_flagged_0.3": 0.02541411390968913,
+  "conf_delta_flagged_minus_clean": 0.6208466291427612
+ },
+ {
+  "label": "Baker's",
+  "prevalence": 0.2518720217835262,
+  "cand_false_neg": 96,
+  "cand_false_pos": 506,
+  "frac_flagged_0.3": 0.06421601996823235,
+  "conf_delta_flagged_minus_clean": 0.3989865779876709
+ },
+ {
+  "label": "Contusion",
+  "prevalence": 0.2904470161107329,
+  "cand_false_neg": 172,
+  "cand_false_pos": 629,
+  "frac_flagged_0.3": 0.09621057408668028,
+  "conf_delta_flagged_minus_clean": 0.18345260620117188
+ },
+ {
+  "label": "Fracture",
+  "prevalence": 0.07102337190832766,
+  "cand_false_neg": 155,
+  "cand_false_pos": 159,
+  "frac_flagged_0.3": 0.035171318357159066,
+  "conf_delta_flagged_minus_clean": 0.294221967458725
+ }
+]

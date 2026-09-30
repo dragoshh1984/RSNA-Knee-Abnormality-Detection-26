@@ -1,0 +1,1 @@
+scripts/train_lift3d_folds.py --folds 2 --tokens cache/lift3d_tokens_dinob_pca128 --batch 16 --eval-batch 16 --workers 4 --epochs 60 --patience 60 --out models/markhor-f2-s2 --arm tamaraw --lr 3e-3 --seed 2027

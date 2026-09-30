@@ -1,0 +1,1 @@
+scripts/train_lift3d_folds.py --folds 1 --out models/kagu-f1 --tokens cache/lift3d_tokens_dinob_pca128 --batch 16 --eval-batch 16 --workers 4 --epochs 60 --patience 60 --arm tamaraw --lr 3e-3 --head-lr-mult 1.0 --token-drop 0.1 --slot-drop 0.15 --jitter-scale 1.0 --readout 16 --topk 128 --seed 2026
