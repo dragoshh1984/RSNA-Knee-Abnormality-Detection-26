@@ -1,0 +1,1 @@
+scripts/train_lift3d_folds.py --arm kouprey --route --features fusion --jitter 0 --roi-jit-mm 0 --folds 0 --epochs 60 --patience 12 --batch 16 --eval-batch 16 --workers 5 --lr 3e-3 --ema 0.999 --out models/hangul

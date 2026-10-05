@@ -1,0 +1,34 @@
+{
+ "train": 0.8874790990572018,
+ "cv_overall": 0.8130282805569705,
+ "cv_sd": 0.0,
+ "oof_pooled_rank": 0.8130282805569705,
+ "oof_pooled_raw": 0.8130282805569705,
+ "cv_per_fold": {
+  "fold0": 0.8130282805569705
+ },
+ "cv_per_label": {
+  "ACL": 0.8942124542124541,
+  "MCL": 0.8048717486141634,
+  "Medial Meniscus": 0.8152295198834578,
+  "Lateral Meniscus": 0.7900191813069445,
+  "Medial OA": 0.8247854618879353,
+  "Lateral OA": 0.7805621152062074,
+  "PF OA": 0.7699318393060003,
+  "Effusion": 0.8192975340687865,
+  "Synovitis": 0.830799633527933,
+  "Baker's": 0.8883557198113708,
+  "Contusion": 0.7440970793911972,
+  "Fracture": 0.7941770794671945
+ },
+ "hard": 0.6612255605799428,
+ "typical": 0.8250908741297196,
+ "n_holdout": 881,
+ "n_hard": 79,
+ "coverage": "1 folds",
+ "best_epochs": {
+  "fold0": 31
+ },
+ "wall_time_s": 11688,
+ "train_note": "clean pass of the val-optimal checkpoint (fold_done.json)"
+}

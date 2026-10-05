@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.utils.checkpoint
 import torch.nn as nn
 
 from . import config
@@ -48,6 +49,9 @@ def _make_encoder(backbone: str, pretrained: bool, img: int) -> nn.Module:
         return RadioEncoder(backbone.split(":", 1)[1])
     if backbone.startswith("tips:"):
         return TipsEncoder(backbone.split(":", 1)[1], img)
+    if backbone.startswith("mricore:"):
+        from .mricore_encoder import load_mricore_vit
+        return load_mricore_vit(backbone.split(":", 1)[1], pretrained=pretrained)
     if backbone.startswith("cnn:"):
         spec = backbone.split(":", 1)[1]
         name, _, st = spec.partition("@")
@@ -230,7 +234,7 @@ class StudyNetV2(nn.Module):
                  xv_seed: int = 2026, xv_lq: str = "", xv_lq_join: str = "add", xv_lq_d: int = 256,
                  xv_lq_heads: int = 4, xv_lq_sigma_focal_mm: float = 15.0,
                  xv_lq_sigma_diffuse_mm: float = 40.0, xv_lq_anchor_init: str = "anatomical",
-                 xv_lq_anchor_spread_mm: float = 35.0) -> None:
+                 xv_lq_anchor_spread_mm: float = 35.0, xv_lq2: str = "") -> None:
         super().__init__()
         # RADIO conditions its own input; TIPSv2 takes [0, 1]. Neither gets ImageNet normalisation.
         self._radio = backbone.startswith("radio:")
@@ -300,7 +304,7 @@ class StudyNetV2(nn.Module):
         # xview arms (src/dualstage/xview.py) read the final-layer patch tokens (post final LayerNorm, the same tap
         # the window head and the token-pair dump use) and/or insert a module before the last block, so they need
         # the hand-rolled block loop. All default False: an existing model's path is unchanged.
-        self._xv_any = bool(xview_tokens or xv_kiang or xv_jerboa or xv_hellbender or xv_lq)
+        self._xv_any = bool(xview_tokens or xv_kiang or xv_jerboa or xv_hellbender or xv_lq or xv_lq2)
         if self._xv_any:
             self._need_patch = True
         self._cnn = isinstance(self.encoder, CnnPatchEncoder)
@@ -498,7 +502,7 @@ class StudyNetV2(nn.Module):
         # Built LAST and through `xview.build_fresh` (own seed, global CPU generator restored afterwards), so the
         # base modules' initialisation and every later draw match the flags-off model built from the same seed.
         # When every xv flag is off, nothing is constructed and no state-dict key is added.
-        self.xv_block = self.xv_pos = self.xv_hb = self.xv_lq = None
+        self.xv_block = self.xv_pos = self.xv_hb = self.xv_lq = self.xv_lq2 = None
         self._xv_insert_at = -1           # block index the kiang / jerboa module runs before (the last block)
         self._xv_pre_block = -1           # trainer sets it to the first trainable block when an anchor term needs it
         self._xv_pre = None
@@ -532,6 +536,17 @@ class StudyNetV2(nn.Module):
                     d=xv_lq_d, heads=xv_lq_heads, sigma_focal_mm=xv_lq_sigma_focal_mm,
                     sigma_diffuse_mm=xv_lq_sigma_diffuse_mm, anchor_init=xv_lq_anchor_init,
                     anchor_spread_mm=xv_lq_anchor_spread_mm))
+                if xv_lq2:
+                    # A SECOND, additive query head on the same tokens (kouprey phase 2b, "bharal + routing"): the
+                    # anchored row stays as trained, the ROI-grid row adds its logits on top (alpha fixed 1, zero-init
+                    # last layer, so step 0 == the first row's model exactly).
+                    if xv_lq2 != "roigrid" or xv_lq not in queries.GEOMETRY_ROWS:
+                        raise ValueError(f"xv_lq2 supports 'roigrid' on top of a geometry row, got lq={xv_lq!r} lq2={xv_lq2!r}")
+                    self.xv_lq2 = xview.build_fresh(xv_seed + 5, lambda: queries.LabelQueries(
+                        self.feat_dim, n_slot, n_target, "roigrid", "add", "wmil" if self.window_mil else "cls",
+                        d=xv_lq_d, heads=xv_lq_heads))
+        if xv_lq2 and self.xv_lq2 is None:
+            raise ValueError("xv_lq2 needs xv_lq (a geometry query row) as the first query head")
 
     def zero_tap(self, i: int) -> None:
         """Make pyramid level ``i`` a constant-zero map: the level stays in the graph but
@@ -637,7 +652,10 @@ class StudyNetV2(nn.Module):
                 self._xv_pre = t.detach()
             if i == self._xv_insert_at:
                 t = self._xv_mix(t, xgeo)
-            t = blk(t)
+            if getattr(self, "_grad_ckpt", False) and self.training and torch.is_grad_enabled():
+                t = torch.utils.checkpoint.checkpoint(blk, t, use_reentrant=False)
+            else:
+                t = blk(t)
             if (i + 1) in self._tap_set:
                 taps.append(t)                       # ascending depth, by construction
         t = enc.norm(t)
@@ -824,6 +842,9 @@ class StudyNetV2(nn.Module):
             out = out + self.xv_lq.alpha.to(out.dtype) * lq["logit"].to(out.dtype)
         elif lq is not None and self.xv_lq.join == "replace":
             out = lq["logit"].to(out.dtype)
+        if self.xv_lq2 is not None:
+            out = out + self.xv_lq2.alpha.to(out.dtype) * self.xv_lq2(patch, idx[:, 0], idx[:, 1], b, k, present,
+                                                                     xgeo)["logit"].to(out.dtype)
         if label_logits is not None:
             out = out + self.label_pool_gate.to(out.dtype) * label_logits.to(out.dtype)
         if self.xv_hb is not None:
@@ -1003,6 +1024,9 @@ class StudyNetV2(nn.Module):
             out = out + self.xv_lq.alpha.to(out.dtype) * lq["logit"].to(out.dtype)
         elif lq is not None and self.xv_lq.join == "replace":
             out = lq["logit"].to(out.dtype)
+        if self.xv_lq2 is not None:
+            out = out + self.xv_lq2.alpha.to(out.dtype) * self.xv_lq2(patch, idx[:, 0], idx[:, 1], b, k, present,
+                                                                     xgeo)["logit"].to(out.dtype)
         if return_aux:
             # Study-level pooled vector, same contract as the CLS path's (B, d_model) masked mean:
             # mean over a series' windows, then mean over that study's present series. The text
@@ -1097,10 +1121,21 @@ class StudyNetV2(nn.Module):
         n_train = sum(q.numel() for q in self.encoder.parameters() if q.requires_grad)
         return wrapped, n_train
 
+    def set_grad_ckpt(self, on: bool = True) -> None:
+        """Activation checkpointing over the encoder blocks (both forward paths). Same math, less memory, ~30 % more
+        compute. Needed when LoRA puts trainable layers in ALL blocks, so backward stores every block's activations."""
+        self._grad_ckpt = bool(on)
+        if hasattr(self.encoder, "set_grad_checkpointing"):
+            self.encoder.set_grad_checkpointing(bool(on))
+
     def param_groups(self, lr_encoder: float, lr_new: float,
                      weight_decay: float = config.WEIGHT_DECAY,
-                     lora_lr_ratio: float = 0.0, lr_xview: float | None = None) -> list[dict]:
+                     lora_lr_ratio: float = 0.0, lr_xview: float | None = None,
+                     encoder_weight_decay: float | None = None) -> list[dict]:
         """Optimizer groups. ``lora_lr_ratio`` > 0 enables LoRA+ (Hayou et al., ICML 2024).
+
+        ``encoder_weight_decay`` (None = ``weight_decay``) sets the decay of the encoder groups only, e.g. the
+        AnyMC3D recipe's 1e-5 on LoRA adapters while the head keeps the project default.
 
         LoRA+ exists because B is initialised at zero while A is random: with a single
         learning rate the update is bottlenecked by how fast B can leave zero, and the fix is
@@ -1110,6 +1145,7 @@ class StudyNetV2(nn.Module):
         if self.encoder2 is not None:
             enc_named += [(f"encoder2.{n}", p) for n, p in self.encoder2.named_parameters()
                           if p.requires_grad]
+        enc_wd = weight_decay if encoder_weight_decay is None else encoder_weight_decay
         if lora_lr_ratio > 0:
             def _is(n: str, *suf: str) -> bool:
                 return any(n.endswith(x) for x in suf)
@@ -1117,15 +1153,15 @@ class StudyNetV2(nn.Module):
             b = [p for n, p in enc_named if _is(n, "lora_B", "dora_m")]
             rest = [p for n, p in enc_named if not _is(n, "lora_A", "lora_B", "dora_m")]
             enc_groups = [g for g in (
-                {"params": a, "lr": lr_encoder, "weight_decay": weight_decay, "name": "lora_A"},
-                {"params": b, "lr": lr_encoder * lora_lr_ratio, "weight_decay": weight_decay,
+                {"params": a, "lr": lr_encoder, "weight_decay": enc_wd, "name": "lora_A"},
+                {"params": b, "lr": lr_encoder * lora_lr_ratio, "weight_decay": enc_wd,
                  "name": "lora_B"},
-                {"params": rest, "lr": lr_encoder, "weight_decay": weight_decay,
+                {"params": rest, "lr": lr_encoder, "weight_decay": enc_wd,
                  "name": "encoder"},
             ) if g["params"]]
         else:
             enc_groups = [{"params": [p for _, p in enc_named], "lr": lr_encoder,
-                           "weight_decay": weight_decay}]
+                           "weight_decay": enc_wd}]
         new, no_decay, xv = [], [], []
         for name, p in self.named_parameters():
             if name.startswith(("encoder.", "encoder2.")) or not p.requires_grad:

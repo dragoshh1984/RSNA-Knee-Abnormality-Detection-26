@@ -213,7 +213,7 @@ def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
                      xv_lq_sigma_diffuse_mm=float(xv.get("lq_sigma_diffuse_mm", 40.0)),
                      xv_lq_anchor_init=str(xv.get("lq_anchor_init", "anatomical")),
                      xv_lq_anchor_spread_mm=float(xv.get("lq_anchor_spread_mm", 35.0)),
-                     xv_seed=int(xv.get("seed", 2026)))
+                     xv_seed=int(xv.get("seed", 2026)), xv_lq2=str(xv.get("lq2", "")))
     model = StudyNetV2(backbone=resolve_encoder_spec(cfg["backbone"], pkg_dir, cfg), pretrained=False,
                        img=int(cfg.get("img", 336)),
                        use_meta=bool(cfg.get("meta", True)),

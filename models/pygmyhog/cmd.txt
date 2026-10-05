@@ -1,0 +1,1 @@
+scripts/train_lift3d_folds.py --arm kouprey --route --folds 0 --probe --batch 4 --eval-batch 4 --workers 4 --width 16 --ema 0.999 --int-aug 0.3 --jitter-scale 2 --roi-jit-mm 4 --out models/pygmyhog

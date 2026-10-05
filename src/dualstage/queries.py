@@ -11,6 +11,10 @@ finding. Four rows (what a query is) x three joins (how its logit meets the base
   row "compartment"  7 anatomical compartment queries with anchors; each finding reads its compartment(s) through a
                      hard table written from host discussion 733343.
   row "free"         row "anchor" with the distance bias removed: the anchor-free reference.
+  row "roigrid"      kouprey's anatomical routing on FINE-TUNED tokens: every token is scatter-averaged (by its
+                     canonical 3D position) into 8 anatomical ROI voxel grids (`lift3d.kouprey.ROIS`, 8^3 each) +
+                     a coverage channel; a shared 3D CNN embeds each ROI; finding f reads [own ROI || whole joint ||
+                     ROI embedding]. Logits join the base readout like the other rows (join "add": alpha init 0).
 
   join "add"         out = base_logit + alpha * query_logit, alpha a scalar initialised at 0 (step 0 == base).
   join "reweight"    the query's pre-softmax token score, standardised per (study, label), is added to the
@@ -34,7 +38,9 @@ import torch.nn as nn
 
 from .config import SLOTS, TARGETS
 
-ROWS = ("anchor", "series", "compartment", "free")
+ROWS = ("anchor", "series", "compartment", "free", "roigrid")
+GEOMETRY_ROWS = ("anchor", "compartment", "roigrid")      # rows that need per-token 3D coordinates (train AND deploy)
+ROI_GRID = 8                                             # roigrid: voxels per ROI side
 JOINS = ("add", "reweight", "replace")
 
 # (U, V, W) mm in the canonical frame, and whether the finding is diffuse (large initial radius).
@@ -138,6 +144,17 @@ class LabelQueries(nn.Module):
             self.q = nn.Parameter(torch.randn(n_q, d) * 0.02)
             self.slot_emb = nn.Parameter(torch.randn(n_slot, d) * 0.02)      # slot identity on the keys
         self.n_q = n_q
+        if row == "roigrid":
+            from lift3d.kouprey import ROI_NAMES, ROIS, ROUTE
+            from lift3d.net3d import ResBlock3d, _down
+            self.register_buffer("roi_c", torch.tensor([ROIS[r][0] for r in ROI_NAMES], dtype=torch.float32))
+            self.register_buffer("roi_side", torch.tensor([ROIS[r][1] for r in ROI_NAMES], dtype=torch.float32))
+            self.register_buffer("roi_idx", torch.tensor([ROI_NAMES.index(ROUTE[t]) for t in TARGETS]))
+            self.roi_whole = ROI_NAMES.index("whole")
+            self.roi_net = nn.Sequential(nn.Conv3d(d + 1, 64, 1), ResBlock3d(64), ResBlock3d(64), _down(64, 128),
+                                         ResBlock3d(128), ResBlock3d(128), nn.GroupNorm(8, 128), nn.GELU())
+            self.roi_emb = nn.Embedding(len(ROI_NAMES), 32)
+            self.roi_head = nn.Sequential(nn.Linear(2 * 256 + 32, 128), nn.GELU(), nn.Linear(128, 1))
         if self.anchored:
             if anchor_init not in ("anatomical", "random", "frozen"):
                 raise ValueError(f"anchor_init {anchor_init!r} not in (anatomical, random, frozen)")
@@ -163,6 +180,16 @@ class LabelQueries(nn.Module):
             self.alpha = nn.Parameter(torch.zeros(()))
         elif join == "reweight":
             self.beta = nn.Parameter(torch.zeros(()))
+        if row == "roigrid":
+            # Measured 2026-10-04 (ningaui, first launch): with alpha learned from 0 AND a small default-initialised
+            # head, out = base + alpha * route is a product of two near-zero factors, so each gets ~no gradient
+            # (alpha 0.002 at ep3 vs bharal's anchor row -0.028). Fix: alpha FIXED at 1, last head layer ZERO-init.
+            # Step 0 still equals the base exactly, and the last layer gets gradient from step 1.
+            nn.init.zeros_(self.roi_head[-1].weight)
+            nn.init.zeros_(self.roi_head[-1].bias)
+            if join == "add":
+                self.alpha.data.fill_(1.0)
+                self.alpha.requires_grad_(False)
         self.eval_shuffle = ""                 # "", "coords", "slots": evaluation-time controls, never in training
         self.shuffle_seed = 0
         self.stat: dict[str, float] = {}
@@ -207,7 +234,7 @@ class LabelQueries(nn.Module):
         w_ = k * p
         x = self.tok_proj(patch.float()).reshape(n, w_, self.d)              # fp32: attention scores stay exact
         xyz = ok = None
-        if self.anchored:
+        if self.row in GEOMETRY_ROWS:
             if xgeo is None or "xyz" not in xgeo:
                 raise RuntimeError(f"row {self.row!r} needs xgeo xyz/ok (per-token geometry)")
             xyz, ok = xgeo["xyz"].float(), xgeo["ok"].bool()
@@ -217,7 +244,37 @@ class LabelQueries(nn.Module):
             xyz, ok, slot = self._shuffled(study.repeat_interleave(w_), xyz, ok, slot, study)
         if self.row == "series":
             return self._forward_series(x, study, slot, b, present)
+        if self.row == "roigrid":
+            return self._forward_roigrid(x, study, slot, b, xyz, ok)
         return self._forward_study(x, study, slot, b, xyz, ok)
+
+    def _forward_roigrid(self, x, study, slot, b, xyz, ok) -> dict[str, torch.Tensor]:
+        """x (N, W, d) projected tokens; xyz (N*W, 3) canonical mm (left-knee frame, the ROI table's frame); ok (N*W,).
+        Tokens outside every ROI, or without geometry, contribute nothing; empty voxels are 0 with coverage 0."""
+        n, w_, d = x.shape
+        G, R = ROI_GRID, self.roi_c.shape[0]
+        tok = (x + self.slot_emb[slot][:, None].float()).reshape(n * w_, d)
+        st = study.repeat_interleave(w_)
+        grid = x.new_zeros(b * R * G ** 3, d)
+        cnt = x.new_zeros(b * R * G ** 3)
+        for r in range(R):
+            side = self.roi_side[r]
+            idx = torch.floor((xyz - (self.roi_c[r] - side / 2)) / (side / G)).long()
+            inb = ok & (idx >= 0).all(1) & (idx < G).all(1)
+            if not bool(inb.any()):
+                continue
+            flat = ((st[inb] * R + r) * G + idx[inb, 0]) * G * G + idx[inb, 1] * G + idx[inb, 2]
+            grid.index_add_(0, flat, tok[inb])
+            cnt.index_add_(0, flat, torch.ones_like(flat, dtype=grid.dtype))
+        vol = torch.cat([grid / cnt.clamp_min(1.0)[:, None], (cnt > 0).to(grid.dtype)[:, None]], 1)
+        vol = vol.view(b * R, G, G, G, d + 1).permute(0, 4, 1, 2, 3)              # (B*R, d+1, U, V, W)
+        f = self.roi_net(vol)
+        e = torch.cat([f.mean((2, 3, 4)), f.amax((2, 3, 4))], 1).view(b, R, -1)   # (B, R, 256)
+        own = e[:, self.roi_idx]                                                  # (B, T, 256)
+        whole = e[:, self.roi_whole][:, None].expand_as(own)
+        h = torch.cat([own, whole, self.roi_emb(self.roi_idx)[None].expand(b, -1, -1)], -1)
+        self.stat["roigrid_cover"] = float((cnt > 0).float().mean())
+        return {"logit": self.roi_head(h).squeeze(-1) + self.read_b}
 
     def _heads(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(*t.shape[:-1], self.heads, self.d // self.heads)

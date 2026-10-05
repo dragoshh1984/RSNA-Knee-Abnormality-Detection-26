@@ -53,6 +53,12 @@ class Enc:
             self.dim = self.m.num_features
             self.n_prefix = int(self.m.num_prefix_tokens)
             self.mean, self.std = IMNET_M.to(dev), IMNET_S.to(dev)     # ImageNet, as StudyNetV2 does
+        elif kind == "mricore":
+            from dualstage.mricore_encoder import load_mricore_vit
+            self.m = load_mricore_vit(name).to(dev).eval()        # 336 -> 384 inside, 24x24 tokens
+            self.dim = self.m.num_features
+            self.n_prefix = int(self.m.num_prefix_tokens)
+            self.mean, self.std = IMNET_M.to(dev), IMNET_S.to(dev)
         elif kind == "tips":
             from dualstage.tips_encoder import TipsEncoder
             self.m = TipsEncoder(name, img).to(dev).eval()

@@ -6499,3 +6499,586 @@ measurement, without which the blends are uninterpretable; 56487649 zorse⊕wmil
 one variable changed; 56488108 zorse⊕phascogale⊕wmil — highest local (0.8844) but pre-registered as
 expected to LOSE, since a 3-system blend must beat the best 2-system one by >0.0033 locally to
 cover its larger size bias and this beats it by 0.0027.
+
+### 2026-09-23 — zorse submissions scored: both blends **0.947** (new best, tied)
+
+| submission | what | local | public LB | implied offset | rule prediction |
+|---|---|---|---|---|---|
+| 56487422 | zorse ×5 solo, no TTA | OOF 0.8768 | **0.943** | **+0.0662** (measured) | inside family range +0.0644…+0.0763 |
+| 56487649 | zorse ×5 (0.6) ⊕ wmil ×5 (0.4), full TTA on wmil half, 110 units | blend OOF 0.8817 (no-TTA) | **0.947** | +0.0653 | 0.9460 (bias 0.0059) |
+| 56488108 | zorse (0.4) ⊕ phascogale (0.3) ⊕ wmil (0.3), no TTA, 90 units | blend OOF 0.8844 | **0.947** | +0.0626 | 0.9459 (bias 0.0092) |
+
+- **Substitution worked, at the expected rate.** 56487649 is 56351610 (0.946) with bharal → zorse
+  and nothing else: local +0.0028 → LB +0.001 (~36%, inside the 0.3–0.7 within-family transfer band).
+  First LB improvement since 2026-09-19 after three consecutive 0.946s.
+- **Size-bias rule: second 3-system point.** The tri-blend was pre-registered to land at or below
+  the 2-system build; it tied at 0.947. At 3-decimal LB resolution that is consistent with the rule,
+  not a refutation. Implied biases: 2-system +0.0049 (5th point, mean ≈ +0.0057), 3-system +0.0081
+  (vs +0.0092 on 56443375). The tri-blend's implied offset +0.0626 equals the bharal 3-way's exactly.
+- **Cost.** The tri-blend matches the 2-system build at 90 vs 110 units (~5.3 h vs ~6.5 h) — the
+  cheaper of the two 0.947s, which matters for the efficiency track (+0.001 AUC ≈ 72 s).
+- Final-slot choice between the two remains the user's.
+
+---
+
+## 2026-10-03 — `kouprey`: raw-pixel canonical-volume 3D reader, fold-0 plumbing run (0.7920)
+
+**What and why.** A new family, proposed by an independent research pass (`NEXT_STEPS_kouprey.md`) as a full
+replacement for the 2D slice-bag formulation. Each study is resampled into one isotropic multi-contrast volume by
+DICOM geometry, so sagittal, coronal and axial evidence for the same tissue share a voxel. This run is the
+`kouprey-whole` stage, with no anatomical routing yet. Two deviations from the spec: the frame comes from DICOM
+headers (`lift.study_frame`), not TotalSegmentator bone masks, whose tibia/fibula/patella task needs a licence key;
+and fastMRI+ is dropped (external-data eligibility uncertain, see NEXT_STEPS_hirola.md).
+
+**Config.** `scripts/train_lift3d_folds.py --arm kouprey --folds 0 --epochs 60 --patience 12 --batch 8`
+(`models/kouprey/cmd.txt`). Input: S2 slice cache `cache/lift3d_slices_336`, 2× in-plane average pool, 128³ @ 1.0 mm,
+12 channels. Net: `src/lift3d/kouprey.py::KoupreyNet`, width 32, 2 pre-act ResBlocks per stage, GAP‖GMP → MLP,
+zero-init output, 10.7 M params, from scratch. AdamW OneCycle max lr 1e-3, wd 0.02, clip 5, AMP fp16. Aug: rigid
+jitter ±8°/±4 mm/±5 %, slot drop 0.15. Labels `report_labels_v2` + gold (w 3.0), seed 2026, frozen report-hash split.
+
+**Verification before the run.** GPU coordinates reproduce `lift.token_coords` to 1.2e-4 px and the lifted volume
+reproduces `lift.lift_study` to 2.7e-4 (L and R knees, jitter on). Init loss 0.5139 equals the analytic p=0.5 value.
+
+**Result.** Fold 0 holdout **0.7920 @ep23** (last 0.7794 @ep35, early stop), clean train 0.8881, hard 0.6298,
+typical 0.8059. 72 s per epoch (slice cache in page cache).
+
+| label | kouprey | zorse | wmil | markhor |
+|---|---|---|---|---|
+| ACL | 0.8216 | 0.8884 | 0.8243 | 0.8198 |
+| MCL | 0.7672 | 0.8576 | 0.8361 | 0.7979 |
+| Medial Meniscus | 0.8146 | 0.8935 | 0.8904 | 0.8617 |
+| Lateral Meniscus | 0.7740 | 0.8950 | 0.8733 | 0.8330 |
+| Medial OA | 0.8186 | 0.8934 | 0.8838 | 0.8797 |
+| Lateral OA | 0.7708 | 0.8516 | 0.8550 | 0.8347 |
+| PF OA | 0.7356 | 0.8367 | 0.8337 | 0.8173 |
+| Effusion | 0.8281 | 0.8447 | 0.8366 | 0.8287 |
+| Synovitis | 0.8175 | 0.8807 | 0.8719 | 0.8387 |
+| Baker's | 0.8599 | 0.9001 | 0.9016 | 0.8539 |
+| Contusion | 0.7182 | 0.8666 | 0.8484 | 0.8313 |
+| Fracture | 0.7778 | 0.9249 | 0.9239 | 0.9034 |
+| **macro** | **0.7920** | 0.8778 | 0.8649 | 0.8417 |
+
+Pre-registered gate (within −0.005 of 0.8778 and ≥ on MM/LM/ACL/MCL/Baker's): **missed by 0.086**.
+
+**nn-forensics, and which check cleared what.**
+- Component overfit (16 studies, no aug): 0.914 at 60 epochs, still rising when the schedule ended; **1.000 at 200
+  epochs** (≥ 0.99 from ~ep86). The pipeline can fit, so wiring is cleared (`outputs/smoke_runs/kouprey_overfit16_e200`).
+- Eval path: reproduced 0.7920 exactly. Collapse: no label with prediction std < 1e-3.
+- Geometry shuffle (another study's geometry): **0.6968, −0.095**. The registered 3D anatomy is used.
+- Slot drop: −0.0016 (SAG_FLUID_FS) to −0.0060 (COR_T1). No single series carries it.
+- Curve: val peaks at ep23 while lr is still 8.3e-4; train AUC keeps rising (0.84 → 0.94 by ep35) as val falls.
+
+**Reading.** This is the first measurement of the family, and it is a plumbing test, not a verdict on the idea. It
+says that a 10.7 M-parameter 3D CNN trained from scratch on 3,526 studies overfits before it learns enough. The
+gap to `markhor` (frozen DINOv2 tokens lifted to 3D, −0.050) is the clearest evidence of that: pretrained features
+are worth more here than voxelwise raw-pixel fusion learnt from scratch.
+
+**Next, in order:** (1) a pretrained 3D encoder (Triad PlainConvUNet-MAE, MIT, public checkpoint), the spec's own
+mitigation for this exact risk; (2) stronger regularisation (intensity aug, larger jitter, weight EMA, higher wd);
+(3) anatomical-crop routing at higher resolution, the spec's core mechanism, which this run did not test.
+
+### 2026-10-03 — `chevrotain`: kouprey-whole + regularisation, fold 0 = 0.8074 (+0.0154)
+
+**Config.** As `kouprey`, plus `--width 16 --ema 0.999 --int-aug 0.3 --jitter-scale 2` (`models/chevrotain/cmd.txt`).
+2.8 M params. Weight EMA (`dualstage.ema.ModelEma`, warm-up ramp; validation, selection and `best.pt` use the EMA
+weights), per-series gamma/contrast/bias jitter, rigid jitter ±16°/±8 mm/±10 %.
+
+**Result.** Best **0.8074 @ep31** (early stop ep43, last 0.8006); clean train 0.8808; hard 0.6463, typical 0.8203.
+**+0.0154 vs `kouprey`**, up on 11/12 labels (Effusion 0.8280 vs 0.8281). Per label: ACL 0.8555, MCL 0.7933,
+MM 0.8255, LM 0.7830, MOA 0.8234, LOA 0.7941, PF OA 0.7590, Effusion 0.8280, Synovitis 0.8348, Baker's 0.8737,
+Contusion 0.7327, Fracture 0.7861.
+
+**Reading.** Regularisation did what it was meant to: the validation peak moved from ep23 to ep31, and the
+train−val gap at the peak is 0.07. The width-32 twin `dibatag` (same bundle) peaked lower (0.7994 by ep44), so the
+smaller network is better at this data size. The family is still −0.070 behind `zorse` and −0.034 behind
+`markhor` on the same fold. **ACL is the exception:** 0.8555 beats `wmil` (0.8243) and `markhor` (0.8198), the
+first label where the volumetric reader beats a production system (`zorse` 0.8884). That fits the hypothesis that
+voxelwise cross-plane fusion helps an oblique structure that no single acquisition plane shows end to end.
+
+**Pending:** forensics probes. The first attempt OOM'd while the card held four jobs plus the voxel-slice cache build.
+
+### 2026-10-03 — `dibatag`: the regularisation bundle at width 32, fold 0 = 0.7994
+
+Same as `chevrotain` (EMA 0.999, int-aug 0.3, 2× jitter) but width 32 (10.7 M params). Best **0.7994 @ep37** (early
+stop ep49), clean train 0.8973, hard 0.6401, typical 0.8124. +0.0074 over `kouprey`, −0.0080 under `chevrotain`.
+It under-fit for the first ~15 epochs, then the train−val gap reached 0.10 at the peak. At this data size, capacity
+hurts once regularised; width 16 is the better whole-volume base.
+
+### 2026-10-04 — `gerenuk`: Triad-pretrained 3D encoder, fold 0 = 0.7770
+
+**Config.** `--encoder triad` (Triad PlainConvUNet-MAE, MIT, https://github.com/wangshansong1/Triad; the released
+state dict loads key-for-key into `kouprey.TriadNet`, 48/48 tensors). First conv inflated 1→12 channels: pretrained
+kernel/6 on the 6 intensity channels, zero on the 6 coverage channels. lr 2e-4, head ×5, batch 8, 60 epochs; data
+and aug as `kouprey`. 14.4 M params.
+
+**Result.** Best **0.7770 @ep50** (ran all 60), clean train 0.9099, hard 0.6046, typical 0.7891. It led the from-
+scratch `kouprey` by +0.02–0.03 over epochs 1–9 (0.651 vs 0.629 at ep1; 0.727 vs 0.696 at ep6), was level by ep13,
+then plateaued at ~0.77 from ep16 while train AUC rose to 0.91. **−0.015 vs `kouprey`, −0.030 vs `chevrotain`.**
+
+**Forensics.** Eval path reproduced exactly (0.7770); no collapse; geometry shuffle −0.091; slot drop −0.0044 to +0.0001.
+Trained, uses geometry, does not collapse. The weakness is generalisation, not plumbing.
+
+**Reading.** The pretraining sped up the start and then stopped helping. The likeliest cause is fine-tuning every
+layer of a 1-channel MRI model on 12-channel inflated input at lr 2e-4, which overwrites the prior. Next Triad
+variant, already implemented: `--freeze-stages N` (stem + first N stages frozen, the inflated first conv still
+trainable). It sits behind the DINOv2-crop arms in the queue, because those are much closer to the 0.82 bar.
+
+### 2026-10-04 — `chevrotain` forensics (deferred probes)
+
+Eval path exact, no collapse, **geometry shuffle −0.111** (0.8074 → 0.6963), slot drop −0.0006 (SAG_FLUID_NOFS) to
+−0.0076 (SAG_T1). It relies on the registered anatomy more than `kouprey` did (−0.095).
+
+### 2026-10-04 — `pygmyhog`: anatomical-crop routing on raw pixels, fold 0 = 0.8130 (routing bar missed)
+
+**Config.** `--route` (8 ROI crops at 64³, `kouprey.ROIS`; centres = per-finding anatomical anchors in the shared
+canonical frame, as used by the anchored-query arms), shared `KoupreyNet` w16 encoder, `RoutedNet` heads; the
+`chevrotain` regularisation (EMA 0.999, int-aug 0.3, 2× jitter) + ±4 mm per-ROI jitter. 2.8 M params.
+
+**Result.** Best **0.8130 @ep31** (stop ep43), clean train 0.8875, hard 0.6612, typical 0.8251. Against its exact
+twin `chevrotain` (same everything, whole volume): **+0.0056**, under the user's pre-registered +0.01 bar, so routing
+**on raw pixels** is not counted as a true improvement. The lead was +0.03–0.04 at ep 4–6 and +0.013 by ep 15–17.
+
+**Per label vs `chevrotain`:** ACL +0.039, Baker's +0.015, MCL +0.012, PF OA +0.011, Contusion +0.011, Fracture
++0.008, LM +0.007, MOA +0.001 | Synovitis −0.004, Effusion −0.009, MM −0.010, LOA −0.014. Routing helps where the
+anatomical box is unambiguous (notch, fossa, MCL corridor, PF) and hurts on the medial/lateral compartments. The
+±22 mm compartment boxes are the first thing to sweep (size, centre) on the token arms.
+
+**Forensics.** Eval path exact, no collapse, geometry shuffle −0.100, slot drop −0.007 (SAG_T1) to +0.0008.
+
+**Consequence (per the user's rule):** pixel routing stops. Routing continues on DINOv2 tokens, where `mangabey`
+(original-slice tokens) is at 0.835 on fold 0 and is being promoted to 5 folds.
+
+### 2026-10-04 — `beira`: voxel-slice DINOv2 tokens in the anatomical crops (user's idea), fold 0 = 0.8240
+
+**What.** The user's "take the voxels, slice each channel, pass it through DINO" idea. For every study, ROI and
+present slot, the registered ROI crop is sliced in that contrast's OWN acquisition plane (sagittal along U,
+coronal along V, axial along W) at 224 px over the ROI side. That is 0.25 mm/px for a 56 mm ROI against 0.39 mm
+native, so every anatomical region is magnified. Frozen DINOv2-B runs on (j−1, j, j+1) triplets, then PCA-128
+(fit on 120 studies, 78 % of variance), giving a 16³ token grid per ROI in canonical (U, V, W) order. Cache
+`cache/kouprey_slicetok_dinob_pca128` (158 GB, 908 img/s build). Net: `kouprey.TokenRoutedNet` (per-slot
+adapter → 3D CNN per ROI → per-finding heads), lr 3e-3, batch 16, EMA 0.999, token drop 0.1, slot drop 0.15.
+No rigid or ROI jitter: the cache geometry is fixed.
+
+**Result.** Best **0.8240 @ep16** (stop ep28), clean train 0.8982, hard 0.6732, typical 0.8386. Fastest start
+of any kouprey arm (0.717 at ep1), past 0.82 by ep14, then overfit (train 0.96 by ep28 while val fell to 0.805).
+
+**Per label.** vs `mangabey` (original-slice tokens in the same crops, same net; preds from its best epoch so far):
+ACL +0.002, MCL +0.006, MOA +0.011, LOA 0.000, LM −0.006, PF −0.009, MM −0.020, Baker's −0.017, Contusion −0.018,
+Synovitis −0.025, Effusion −0.026, Fracture −0.034. vs `markhor` (same frozen DINOv2-B, no routing): **ACL +0.062**,
+LM +0.005, MCL −0.005, … Fracture −0.077.
+
+**Reading.** Magnified, registered crops help focal structures (ACL above all) and lose the context the diffuse
+findings need (effusion, synovitis, contusion, fracture). The two token sources look complementary, which is
+exactly what `hangul` (fusion of both, no jitter) tests. Early overfitting suggests that fixed geometry, with no
+jitter possible, removes the main augmentation. Remedies to try: token drop up, cache built with a jittered
+second view.
+
+**Forensics.** Geometry shuffle is undefined on a fixed-geometry cache, so the probe suite was not run. The eval
+path is the trainer's own; collapse is ruled out by per-label AUCs of 0.76–0.88.
+
+### 2026-10-04 — `mangabey`: routed original-slice DINOv2 tokens, fold 0 = 0.8352 (promoted to 5 folds)
+
+**Config.** `--arm kouprey --route --features tokens --lr 3e-3 --batch 16 --ema 0.999 --roi-jit-mm 4` (+ rigid
+jitter, token drop 0.1, slot drop 0.15). Input: markhor's frozen DINOv2-B PCA-128 token cache, sampled by DICOM
+geometry into the 8 anatomical ROI crops (`kouprey.lift_token_rois`, 16³ each); net `kouprey.TokenRoutedNet` (3.9 M).
+
+**Result.** Best **0.8352 @ep34** (stop ep46), clean train 0.9261, **hard 0.7135**, typical 0.8443. Crossed the
+user's 0.82 bar at ep17, so per the rule it is promoted to all 5 folds (f2 launched first, then f1, f3; f4 queued).
+vs `markhor` (same tokens, whole-volume 32³ lift, no routing; 0.8417 / hard 0.7001 / typical 0.8507): −0.0065
+overall, **+0.0134 on the hard cohort**, −0.0064 typical.
+
+**Deploy parity (`scripts/verify_lift3d_package.py --family kouprey`).** On 16 held-out fold-0 studies, the packaged
+path (raw DICOM → decode → DINOv2 + PCA → ROI crops → net) against `preds_val.csv`: manifests, frames and pixels
+exact; tokens bit-identical; probabilities mean |Δ| **4.7e-9**, max 2.9e-8, Pearson 1 − 1.4e-15. **PASS.** Getting
+there exposed two numerics facts, now encoded in `KoupreySystem`: (1) the token cache was dumped with matmul TF32
+ON and the trainer evaluated with it OFF (PyTorch default), so encode and net each run under their own setting
+(TF32 globally on: max |Δp| 3.4e-3; globally off: tokens drift, rel L2 2.7e-4); (2) fp16 conv kernels depend on
+batch size, so the net runs at the trainer's eval batch of 16 (at 4: mean |Δp| 1.4e-5). The T4 has no TF32, so (1)
+matters only for verification on this GPU.
+
+Timing on the 5090 (16 studies, 1 member): decode 5.0 CPU-s per study (8 workers → 0.63 s wall), encode 0.40 s,
+lift + net 0.087 s per member. The encoder cost is markhor's; the per-member cost is small.
+
+### 2026-10-04 — `hangul`: fusion of both DINOv2 token sources, fold 0 = 0.8355 (+0.0003, not promoted)
+
+**Why.** `beira` (voxel-slice tokens) beat `mangabey` (original-slice tokens) on focal labels and lost on diffuse
+ones, which suggested complementarity. `hangul` concatenates both per ROI voxel (256 ch; coverage masks IoU 1.000 =
+grids aligned), same `TokenRoutedNet`, lr 3e-3, batch 16, EMA. No rigid or ROI jitter (fixed-geometry cache).
+
+**Result.** Best **0.8355 @ep20** (stop ep32), clean train 0.9135, hard 0.7025, typical 0.8480. It led `mangabey`
+by +0.013–0.016 over epochs 10–16 and reached `mangabey`'s final level by ep18, then plateaued and overfit (train
+0.956 by ep32). **+0.0003 at the peak**, against the +0.005 promotion bar fixed before the peak. Not promoted;
+`mangabey` remains the submission arm. Same "faster, not higher" pattern as `gerenuk`. The missing jitter (the
+fixed cache rules it out) is the likeliest reason it overfits early. A version whose voxel-slice tokens are rebuilt
+under jitter is the next form of this idea, if it is revisited.
+
+## 2026-10-04 — `mangabey-cv5`: kouprey's best arm at 5 folds, CV 0.8388 ± 0.0118 — submitted solo
+
+**Folds** (all seed 2026, identical config: `--arm kouprey --route --features tokens --lr 3e-3 --batch 16 --ema 0.999
+--roi-jit-mm 4`): f0 0.8352 @ep34, f1 0.8259 @ep20, f2 0.8610 @ep31, f3 0.8384 @ep24, f4 0.8332 @ep38. **CV 0.8388 ±
+0.0118, OOF(rank) 0.8384, hard 0.6826, typical 0.8508**; clean train mean 0.9115. Merged with
+`scripts/lift3d_merge_folds.py` into `models/mangabey-cv5`, registered with `register_folds.py`.
+
+**vs `markhor-cv5`** (same frozen DINOv2-B PCA-128 tokens, whole-volume 32³ lift, TamarawNet): CV 0.8348 → 0.8388
+(+0.0040), OOF 0.8346 → 0.8384 (+0.0038), **hard 0.6584 → 0.6826 (+0.0242)**, typical 0.8480 → 0.8508. Anatomical routing of
+pretrained tokens mostly helps the tail. Still well below the 2D production family (`zorse` CV 0.8772, wmil 0.8620).
+
+**Improvement attempts on fold 0, none promoted (bar +0.005 over 0.8352, set before the peaks):** `hangul` (fusion
+with voxel-slice tokens) 0.8355; `tamarau` (ROI sides ×1.3) 0.8311; `kodkod` (token drop 0.2, slot drop 0.25) and the seed
+replicate `mangabey-s2027` (noise floor) still running.
+
+**Deploy.** `src/lift3d/infer_kouprey.py` (`KoupreySystem`, markhor's decode + encoder, kouprey routing + nets),
+`scripts/package_kouprey_weights.py`, `scripts/verify_lift3d_package.py --family kouprey`,
+`scripts/make_kouprey_submission_kit.py`. Parity on 16 held-out studies per fold: folds 0/1/2/4 PASS (mean |Δp| ≤ 6e-9,
+tokens bit-identical, pixels exact). Fold 3 fails max |Δp| by 1.4e-4 vs the 1e-4 threshold, reproducibly, on ONE study.
+That study was scored by the trainer in its last partial eval batch (885 = 55×16 + 5), and fp16 kernels depend on batch
+size. None of the other folds' samples contains a partial-batch study, and a 48-study fold-3 sample without one passes at
+4.8e-9. Shipped under a documented exception that is written into the notebook. A local dry run of the notebook's exact
+entry point on the 3 local test studies wrote a valid submission (0 nulls, 7 s).
+
+**Runtime (T4, projected, not measured):** markhor's 3D path anchor 62–75 min + routed nets → ~1.6–2.1 h for 5
+members, against the 9 h cap (TIME_BUDGET 8 h). The lift is shared across members; local cost 0.068 s/study for all
+five.
+
+**Submission:** weights dataset `dragoshh1984/rsna-knee-mangabey-weights`, code dataset version "kouprey token-routed
+inference", kernel `dragoshh1984/rsna-knee-mangabey` v1. Solo, by the offset rule: a new family needs its own
+local→LB offset measured before any blend weight.
+- 2026-10-04 `tamarau` (mangabey + ROI ×1.3): fold 0 0.8311 @ep26, −0.0041 vs mangabey — bigger anatomical boxes do not help token routing.
+
+**Submitted 2026-10-04 02:51 UTC as 56812385** (one submission, confirmed by presence in the submissions list, count 1).
+Kaggle T4 public-test run (3 studies): every fingerprint OK, submission.csv byte-identical to the local dry run; measured
+per study 2.7 s decode wait + 1.33 s encode + 0.17 s routed nets (5 members) ≈ 4.2 s → ~1.5 h for 1,322 studies. LB pending.
+- 2026-10-04 `mangabey-s2027` (seed replicate, fold 0): 0.8374 @ep28 vs seed 2026's 0.8352 → **fold-0 seed noise ≈ 0.002**. The +0.005 promotion bar is ~2× noise; `hangul` +0.0003 is noise, `tamarau` −0.0041 is ~2× noise below.
+
+**LB: 56812385 (mangabey ×5 solo) = 0.919.** Offset = 0.919 − OOF 0.8384 = **+0.0806, the largest local→LB offset of any
+family measured** (window-MIL +0.0763, phascogale +0.0711, bharal-cls +0.0702, bharal-EMA +0.0664, zorse +0.0662,
+markhor +0.064, baseline +0.042). Against markhor ×5 (identical frozen DINOv2-B PCA-128 tokens, whole-volume lift, no
+routing; LB 0.899): **+0.020 on the LB from +0.0038 OOF.** Anatomical routing transfers to the radiologist-read
+public LB at about 5× its local gain. This fits the label-mismatch story: report-derived local labels reward global
+cues, while image reads reward looking at the right structure. As a solo system it sits 0.028 under the best blends
+(0.947), but under the offset rule its offset is now MEASURED, so it is the first 3D member eligible for blend weight.
+A local check of what it adds to the zorse⊕wmil blend (blend OOF, predicted LB = local + weighted offsets − size
+bias) is the next analysis. No submission without the user's go-ahead.
+
+**Blend check (local only, no submission), 2026-10-04.** Fold-honest rank blends on all 4,407 studies; predicted
+LB = blend OOF + Σ wᵢ·offsetᵢ − size bias (2-system 0.0057, 3-system 0.0087), offsets zorse +0.0662, wmil +0.0763,
+mangabey +0.0806. Reference zorse 0.6 ⊕ wmil 0.4: local 0.8819 (LB 0.947). Adding mangabey at w = 0.10/0.15/0.20/0.30/0.40:
+local +0.0010/+0.0010/+0.0007/−0.0009/−0.0037, **predicted LB 0.9455/0.9460/0.9462/0.9457/0.9439**, none above 0.947, because
+the third system's size bias eats the offset gain. 2-system pairs: zorse⊕mangabey ≤ 0.9431, wmil⊕mangabey ≤ 0.9430. **By the
+offset rule, mangabey does not lift the best blend.** Its value is as a measured high-offset family. What would change
+this: a kouprey arm with higher local AUC at the same offset; each +0.01 OOF at w=0.2 is worth ~+0.002 predicted LB.
+- 2026-10-04 `kodkod` (mangabey + token drop 0.2, slot drop 0.25): fold 0 0.8377 @ep33, +0.0025 = seed noise; not promoted.
+
+### 2026-10-04 — `vicuna`: no-PCA, single-channel voxel-slice tokens (user idea), fold 0 = 0.8120
+
+The user's "no PCA, every channel of the voxel as an image". Per study, ROI and present contrast, 8 slices of the
+registered ROI crop in the contrast's own plane, each fed to DINOv2-B as ONE slice replicated to RGB at 224 px;
+full 768-d tokens stored as int8 with a per-token scale (`scripts/kouprey_slice_tokens_raw.py`; present slots only,
+~265 GB). The slice axis is interpolated to 16 on the GPU and read by `TokenRoutedNet` (768→32 adapter), batch 16,
+lr 3e-3, EMA. Best **0.8120 @ep25** (stop ep37), clean train 0.9244, hard 0.6756, typical 0.8253. **−0.012 vs `beira`**
+(PCA-128, triplets, 16 slices), −0.023 vs `mangabey`. It learned slowly (0.80 by ep15 vs ep10 for `beira`) and overfit
+hard (train 0.946 at ep35). In this routed setting the PCA compression acts as a regulariser, which reverses the
+whole-volume reading (margay vs pangolin: PCA-128 cost −0.026). Two confounds remain: single vs triplet input (`agouti`
+isolates it, but runs at batch 8) and 8 vs 16 slices. Follow-up `kultarr` tests the other direction, PCA-64 on
+`mangabey`'s tokens.
+
+### 2026-10-04 — frozen-token sweeps stopped (user decision), fine-tuned routing next
+
+The user stopped the frozen-token sweeps after the blend analysis showed kouprey cannot lift the 0.947 blend at its
+current local level. A plausible gain needs +0.02–0.03 OOF, about ten times what the sweeps were moving. State at stop
+(fold 0, best so far, partial runs): `agouti` (no-PCA triplet, batch 8, lr 1.5e-3) **0.8124 @ep20 of 29**, essentially
+complete and level with single-channel `vicuna` 0.8120, so the input type does not matter once PCA is gone; `kultarr`
+(PCA-64) 0.7851 @ep8, `kodkod-s2027` 0.7551 @ep6, `mulgara` (lr 1.5e-3) 0.7366 @ep4. All three were stopped too early to
+read. 32 orphaned DataLoader forkserver processes from killed runs were cleaned up (RAM 28 → 7 GB).
+Next: route FINE-TUNED DINOv2 tokens (bharal's recipe, last 6 blocks, 4 triplets/series) into the anatomical ROI crops
+inside `train_v2_folds.py`.
+
+### 2026-10-04 — `ningaui` first launch: plumbing restart (alpha bootstrap), kept as `ningaui-v1-alpha0`
+
+The first `--xv-lq roigrid` launch used the row's inherited `add` join (out = base + α·route, α learned from 0) with a
+small default-initialised route head. After 3 epochs: α 0.0016 → 0.0025 → 0.0020, gradient norm into the new module
+0.10/0.17/0.07, val 0.7225/0.7503/0.7677 against bharal-cls-ema's 0.7233/0.7543/0.7746. bharal's anchor row had α at
+**−0.028 by epoch 3** (−0.07 by ep16). Diagnosis: a product of two near-zero factors, each starving the other of
+gradient, so the branch was being ignored, not tested. Restart allowed (plumbing). Fix for `roigrid` only: α fixed at
+1 (not trainable) and the last route-head layer zero-initialised, so step 0 still equals the base exactly. Overfit
+smoke after the fix: gradient norm into the new module 0.93/0.61/0.50 (5–9× higher). Relaunched as `ningaui`; the
+aborted run is kept in `models/ningaui-v1-alpha0` for audit.
+
+### 2026-10-04 — `ningaui`: ROI grids REPLACING bharal's anchor queries (fine-tuned), fold 0 = 0.8565
+
+bharal-cls-ema's exact recipe (last 6 blocks @ 8e-6, EMA 0.999, k 4/6, batch 4, OneCycle) with `--xv-lq roigrid`
+instead of `--xv-lq anchor`. Best **0.8565 @ep17**; stopped by the user at ep20 because it was overfitting. Hard 0.6813,
+typical 0.8718 (bharal-cls-ema fold 0: 0.8770 / 0.7418 / 0.8886). **−0.0205**, behind on all 12 labels, most on the focal
+labels: ACL −0.047, PF OA −0.049, LM −0.029, LOA −0.023, MCL −0.022, MOA −0.021. **Train vs val**, the user's diagnostic,
+against bharal at matched epochs: epochs 1–13 behind on train (−0.018…−0.023) as much as on val, so it FITS WORSE.
+From ep14 train caught up (−0.010 → −0.006 by ep18) while val held at −0.019; the train−val gap went from +0.039 (ep13)
+to +0.091 (ep20) against bharal's +0.035 → +0.064, so it then OVERFITS. Gradient into the ROI branch decayed from 0.57
+(ep1) to 0.05 (ep10+). **Reading:** mean-pooling tokens into coarse 7 mm voxels is a worse readout than anchor
+attention with a learned radius, and the branch settles into a weak solution the encoder does not follow.
+Coords-shuffle control not run (user stopped the run; the loss is uniform across labels). Next is the version the
+user chose: `antilopine`, which KEEPS bharal's queries and adds the grid on top, frozen then fine-tuned.
+
+### 2026-10-04 — `antilopine-A` (phase A, frozen bharal + ROI-grid head): a measured no-op, stopped after 3 epochs
+
+Init from bharal-cls-ema fold-0 `best.pt` (anchor queries kept), `--train-only xv_lq2.` (2.93 M of 89.7 M trainable),
+cosine, lr_new 1e-3. Epochs 1–3: **train 0.9405, val 0.8770 to 4 decimals, identical each epoch** (val = bharal's own
+fold-0 best). The head did train (last-layer |w| sum 0 → 0.12, biases 0.36) with gradient norm only 0.048 → 0.031. This is
+the predicted in-sample stacking problem in its plainest form: the frozen bharal features fit their own training
+studies (train AUC 0.94), so there is almost no residual for a new head to learn from. What it learns goes mostly
+into per-label biases, which cannot move AUC. Stopped by me at ep3 to save ~20 min, since phase A cannot change
+anything at this residual level. Phase B (`antilopine`) starts from this checkpoint (279 tensors loaded, 0 missing):
+in practice bharal plus a near-zero head. Lesson: frozen-then-fine-tune on a backbone trained on the SAME folds gives
+the new head no signal in the frozen phase. A head-only phase would need out-of-fold features (nested CV).
+
+### 2026-10-04 — `antilopine` (phase B): bharal + ROI grid, full fine-tune, fold 0 = 0.8755 (−0.0015), overfits
+
+Phase B from `antilopine-A` best (bharal fold 0 + a near-zero ROI head; 279 tensors, 0 missing): last 6 DINOv2 blocks
+@ 8e-6 + every head @ 1e-3, cosine, EMA 0.999, k 4/6, batch 4, 40 epochs, patience 10. Best **0.8755 @ep2** (early stop
+ep12); hard 0.7404, typical 0.8864 (bharal fold 0: 0.8770 / 0.7418 / 0.8886). In the user's format, train | val per epoch:
+ep1 0.9309 | 0.8721, ep2 0.9364 | **0.8755**, ep4 0.9436 | 0.8746, ep6 0.9514 | 0.8737, ep8 0.9593 | 0.8714, ep10 0.9669 | 0.8710.
+**Train climbs +0.036 above bharal's level while val drifts down, and the train−val gap widens +0.059 → +0.096: the
+extra capacity (the ROI head plus continued fine-tuning of an already-converged encoder) goes into memorising
+training studies.** Gradient into the ROI head ~0.35 (it trains). Not promoted (bar 0.8828). The direct test of the
+user's fix is `planigale` (same phase B + slice jitter ±3 from epoch 1). If it still overfits, the next variants are
+gentler fine-tuning (last 3 blocks, or encoder lr 2e-6).
+
+### 2026-10-04 — `planigale`: antilopine phase B + scheduled slice augmentation (user's fix), fold 0 = 0.8791
+
+Identical to `antilopine` phase B (same phase-A checkpoint, last 6 blocks @ 8e-6, heads @ 1e-3, cosine, EMA) plus
+`--slice-aug-from-epoch 1 --slice-jitter 3`: training triplet centres jittered by up to ±3 slices instead of ±1, so each
+study's slice set and the ROI head's voxel coverage change between epochs. Evaluation is unchanged (fixed 6-slice spread).
+Best **0.8791 @ep6** (early stop ep16), hard **0.7478**, typical 0.8894. bharal fold 0: 0.8770 / 0.7418 / 0.8886;
+antilopine: 0.8755 / 0.7404 / 0.8864.
+
+**Does slice augmentation reduce overfitting? Yes, partially.** Train−val gap, planigale vs antilopine at matched
+epochs: ep2 +0.054 vs +0.061, ep4 +0.067 vs +0.069, ep6 +0.062 vs +0.078, ep8 +0.082 vs +0.088, ep10 +0.088 vs +0.096,
+ep12 +0.096 vs +0.107, i.e. consistently ~0.005–0.016 smaller. The peak came later (ep6 vs ep2) and higher (+0.0036).
+But training still ran away (0.980 by ep16) and val fell from the peak to 0.869. **Net vs bharal: +0.0021 overall
+(≈ the 0.002 seed noise), +0.0060 hard.** Not promoted (bar 0.8828). Reading: the augmentation is a real but partial
+regulariser, and continued fine-tuning of an already-converged encoder is what memorises. Next: `wambenger` (this
+recipe with only the last 3 blocks trainable), running since 15:42.
+
+### 2026-10-04 — `wambenger`: planigale with only the last 3 blocks trainable, fold 0 = 0.8756
+
+Same as `planigale` (phase-A start, slice jitter ±3 from ep1, cosine, EMA) except `--unfreeze-last 3`. Best **0.8756 @ep6**
+(early stop ep16). **−0.0035 vs planigale, −0.0014 vs bharal.** Train−val gap vs planigale at matched epochs: ep2 +0.062 vs
++0.054, ep4 +0.076 vs +0.067, ep6 +0.074 vs +0.062, ep8 +0.085 vs +0.082, ep10 +0.095 vs +0.088, ep12 +0.101 vs +0.096,
+i.e. **wider, not narrower.** Train climbed just as fast (0.973 by ep13). **Does freezing more blocks reduce overfitting? No.**
+The memorisation is not in the encoder. It is in the heads (new ROI grid, bharal's anchor queries, CLS head), which
+train at lr 1e-3, 125× the encoder's 8e-6, and freezing encoder blocks leaves them untouched. Next lever (proposed to
+the user, not launched): regularise the heads instead (lower head lr, dropout / weight decay on the ROI head) and
+keep the slice augmentation.
+
+### 2026-10-04 — `kaluta`: zorse + scheduled slice augmentation ±3 (user's idea on the production recipe), fold 0 = 0.8791
+
+Exact `zorse-f0` command (DINOv2-B, last 9 blocks @ 8e-6, heads 1e-3, onecycle 60 ep / patience 10, anchor queries add,
+EMA 0.999, k_train 4 / k_eval 6, seed 2026) plus `--slice-aug-from-epoch 1 --slice-jitter 3`: the training triplet
+centres are jittered by up to ±3 slices instead of ±1. Eval unchanged. Label set report_labels_v2. Queue
+`outputs/kouprey/queue_slicejitter_sweep.sh`.
+
+Result: best **0.8791 @ep15** (early stop ep25, last 0.8764), hard **0.7401**, typical 0.8915, train@best 0.9203.
+`zorse-f0`: 0.8778 @ep15, hard 0.7354, typical 0.8897. **Peak +0.0013 (inside the ~0.002 seed noise), hard +0.0047.**
+Not promoted (bar 0.8828).
+
+Train−val gap: level with zorse to ep12, then consistently narrower (ep15 +0.041 vs +0.051, ep20 +0.066 vs +0.077, ep24
++0.083 vs +0.097), with train ~0.008 lower at matched epochs. **The visible effect is a flatter plateau, not a higher
+peak**: mean val over ep15–24 is 0.8787 vs zorse's 0.8749 (+0.0038), because zorse decays after its peak and kaluta
+does not. Reading: the augmentation is a real regulariser on the production recipe, too, but on its own it does not lift
+the best checkpoint. Where it might still pay: EMA weight averaging and full-data epoch-window averaging, both of which
+average over the plateau (untested hypothesis). One fold, one seed. Next: `pademelon` (±2) and `tammar` (±5).
+
+### 2026-10-04 — `pademelon`: zorse + slice jitter ±2, fold 0 = 0.8788
+
+Same as `kaluta` but `--slice-jitter 2`. Best **0.8788 @ep20** (early stop ep30), hard **0.7481**, typical 0.8900,
+train@best 0.9465. vs `zorse-f0` 0.8778 / 0.7354 / 0.8897: peak +0.0010 (noise), **hard +0.0127** (the largest hard-cohort
+lift of the sweep, but single fold and single seed). Not promoted.
+
+Curve shape: level with zorse to ep16, then keeps climbing while zorse decays (ep18 0.8770 vs 0.8743, ep20 0.8788 vs 0.8741),
+then falls to zorse's level by ep24 (0.8725 both). **±2 shifts the peak ~5 epochs later; ±3 (`kaluta`) instead held a
+plateau.** Mean val ep15–24: pademelon 0.8757, kaluta 0.8787, zorse 0.8749. Train−val gap at ep15/18/20/22/24: pademelon
++0.048/+0.058/+0.068/+0.079/+0.089, kaluta +0.041/+0.060/+0.066/+0.069/+0.083, zorse +0.051/+0.073/+0.077/+0.082/+0.097.
+Reading: the regularising strength scales with the jitter, and ±2 is too weak to stop the post-peak decay. `tammar` (±5) next.
+
+### 2026-10-04 — AnyMC3D arms queued (`ratel`, `zorro`, `yapok`), code added, nothing scored yet
+
+Plan: `NEXT_STEPS_anymc3d.md` §0 (second reading: the paper's training PACKAGE — frozen backbone + LoRA, strong nnU-Net
+augmentation, long schedule — differs from ours even though the skeleton matches). Queue
+`outputs/kouprey/queue_anymc3d.sh` starts after the plateau-averaging queue. Every arm = zorse's command except:
+`ratel` frozen DINOv2-B + LoRA r8/α16 (plain scaling, no LoRA+, dropout 0) on qkv+attn-proj, LoRA lr 1e-4 / wd 1e-5;
+`zorro` `--paper-aug` on the unchanged encoder; `yapok` = ratel + `--paper-aug` + slice jitter ±3 + 100 epochs / patience 20.
+
+Code (all defaults bit-identical, verified):
+- `train_v2_folds.py`: `--paper-aug` (rot ±30° p0.2, zoom 0.7–1.4 p0.2, new `paper_intensity_bag`: per-series noise
+  p0.25 / blur p0.2 / brightness p0.15 / contrast p0.15 / low-res p0.25 / gamma ± inversion p0.1+0.3; **no flips**:
+  laterality is normalised and the anchors encode anatomy), `--lora-wd`, `--grad-ckpt`, `--swa-windows`. LoRA is now
+  allowed with the plain query rows (the xview guard was narrowed; teacher / tail / anchor arms stay refused).
+- `rsna_baseline/train/augment.py` + `xview.replay_affine_theta`: `AUG_SCALE_LO`, `AUG_P_ROT`, `AUG_P_SCALE`
+  (extra draws only when < 1).
+- `v2model.py`: `param_groups(encoder_weight_decay=)`, `set_grad_ckpt()`.
+Checks: `xview_step0_check.py --mode synthetic` PASS (defaults); the replay is bit-exact with the paper-aug settings too
+(generator untouched; 21 % rotated up to 28°, 25 % rescaled 0.71–1.23); `paper_intensity_bag` 18/24 series augmented
+(78 % expected), constant within a series; LoRA + anchored queries build with 24 wrapped layers and 0.44 M trainable
+(paper Table 7, ViT-B: 0.46 M), LoRA group lr 1e-4 / wd 1e-5; checkpointed vs plain LoRA gradients identical (max |Δ| 0.0).
+Deviations from the paper: no LoRA on the patch-embed conv (`apply_lora` wraps Linear only), head weight decay stays 0.02,
+2D in-plane augmentation (not 3D), no flips, ViT-B (not ViT-L), BCE on soft labels (not focal).
+
+### 2026-10-04 23:00 — AnyMC3D reimplemented faithfully (`viscacha` ViT-S, `falanouc` ViT-B) + conditional jitter ±10/±15; queue v2
+
+User asked that the paper be matched, not mapped onto our recipe. Component audit: `NEXT_STEPS_anymc3d.md` §00. The arms
+`ratel`/`zorro`/`yapok` change one component each on top of zorse's pipeline, so they are ablations of OUR recipe. They
+stay queued, after the faithful arms.
+
+New code: `src/dualstage/anymc3d.py` (per-view LoRA on patch-embed conv + qkv + attn-proj of a frozen ViT, class-token
+slice embeddings, Eq. 5 query pooling over slices and over views with a task query, linear head, focal loss on soft
+labels × the published label weights, nnU-Net augmentation in its anisotropic form: per-volume in-plane rotation, zoom
+and translation, flips per study per ANATOMICAL axis consistent across views with a medial/lateral label swap, then
+noise/blur/brightness/contrast/low-res/gamma with nnU-Net's probabilities) and `scripts/train_anymc3d_folds.py`. It
+reads every slice from `cache/lift3d_slices_336`, resampled to 28 along the slice axis; R sagittal stacks are reversed
+to the left convention. Per-volume z-score then ImageNet normalisation; batch 2; constant lr (LoRA 1e-4/1e-5, head
+1e-3/1e-4); bf16; eval contract shared with every arm.
+Checks: flips act on the right array axis for every plane, and side labels swap with the ML flip; CPU smoke run
+(ViT-S, 4 slices, 16 studies, 2 epochs) end to end: loss 0.148 → 0.081, artifacts + report.html, register_folds reads it.
+**Incident:** the first smoke run was OOM-killed (main RSS 102 GB). The Dataset held the 76 GB slice memmap, and
+DataLoader pickled it to the workers. Fixed by opening the memmap lazily per worker (state now 450 KB). The global OOM
+killer could have hit the GPU job; it did not (tammar kept training).
+Also fixed in `paper_intensity_bag` (zorro/yapok, not yet run): noise std U(0, 0.1) (batchgenerators uses
+`noise_variance` as the std), low-res p 0.2 (was 3× and 0.25).
+Queue v2 (`outputs/kouprey/queue_anymc3d_v2.sh`, replaces queue_anymc3d.sh before anything ran): [pacarana ±10,
+cacomistle ±15 only if tammar wins: best >= 0.8791 or mean ep15–24 >= 0.8787] → viscacha → falanouc → ratel → zorro → yapok.
+
+### 2026-10-04 — `tammar`: zorse + slice jitter ±5, fold 0 = 0.8784; slice-jitter sweep complete
+
+Best **0.8784 @ep18** (early stop ep28), hard 0.7448, typical 0.8891, train@best 0.9323. Plateau ~0.878 ep15–22, then decay
+(0.8725 @ep27).
+
+| arm | jitter | best | hard | typical | mean val ep15–24 | train−val gap @ep20 |
+|---|---|---|---|---|---|---|
+| zorse-f0 | ±1 | 0.8778 @15 | 0.7354 | 0.8897 | 0.8749 | +0.077 |
+| pademelon | ±2 | 0.8788 @20 | **0.7481** | 0.8900 | 0.8757 | +0.068 |
+| kaluta | ±3 | **0.8791** @15 | 0.7401 | **0.8915** | **0.8787** | +0.066 |
+| tammar | ±5 | 0.8784 @18 | 0.7448 | 0.8891 | 0.8777 | **+0.065** |
+
+Reading: every jitter setting regularises (gap −0.010 to −0.013 vs zorse at ep20) and all lift the hard cohort (+0.005 to
++0.013), but **none moves the peak beyond seed noise** (+0.0006 to +0.0013 vs the ~0.002 floor). ±3 has the best peak and
+plateau. ±5 regularises slightly more and scores slightly lower, so the dose curve flattens past ±3. User rule: ±10/±15 only
+if ±5 beats ±3 → **not run** (the v2 queue applies the same thresholds automatically). One fold, one seed per arm. Whether the
+plateau pays in weight averaging is next (`ningbing` vs `langur`, queue 2).
+
+### 2026-10-05 — `woylie`: planigale with head lr 2e-4, fold 0 = 0.8782
+
+Same as `planigale` (antilopine-A warm start, bharal anchors + ROI grid, last 6 blocks @ 8e-6, cosine, EMA, slice jitter ±3)
+except `--lr-new 2e-4` (was 1e-3). Best **0.8782 @ep3** (early stop ep13), hard 0.7382, typical 0.8897, train@best 0.9402.
+vs planigale 0.8791 / 0.7478 / 0.8894: −0.0009 (noise), hard −0.010. vs bharal 0.8770: +0.0012 (noise).
+**The hypothesis (memorisation lives in the heads, so slow them) is not supported:** train AUC ran HIGHER than planigale's at
+every epoch (ep2/6/10/12: 0.939/0.956/0.972/0.979 vs 0.929/0.941/0.963/0.969), and the gap was wider (ep6 +0.079 vs +0.062).
+With the heads slowed, the encoder (unchanged lr) absorbs more of the fit; with the encoder partly frozen (wambenger), the
+heads did. Reading: the warm-started bharal model memorises through whichever part can move; neither knob alone removes it.
+Fine-tuned routing on top of bharal is now 0 for 5 beyond seed noise (ningbing 0.8565, antilopine 0.8755, planigale 0.8791,
+wambenger 0.8756, woylie 0.8782). The kouprey queue is finished; the ROI grid adds nothing measurable over bharal's anchor
+queries. Next formulations that attack memorisation are the AnyMC3D arms (frozen backbone + LoRA + strong augmentation), queued.
+
+### 2026-10-05 — `ningbing`: zorse replay + four weight-averaging windows (control for `langur`)
+
+Exact zorse-f0 command (seed 2026) plus `--swa-windows 11-19,12-20,16-24,20-28` (EMA-weight running averages, early stopping
+off, stop at ep28). First use of the flag: works end to end; `swa_windows_fold0.json` written.
+- **Replay check:** best 0.8760 @ep13 vs zorse-f0 0.8778 @ep15: −0.0018. Same command and seed, so this is GPU
+  non-determinism. It is a direct measurement of the fold-0 run-to-run noise (~0.002), which every +0.001 jitter-arm peak
+  sits inside. The curves tracked within ±0.002 most epochs, with one transient +0.008 at ep4.
+- **Windows** (held-out AUC of the averaged weights vs the val-optimal checkpoint 0.8760): 11–19 0.8771 (+0.0011),
+  12–20 0.8771 (+0.0011), 16–24 0.8759 (−0.0001), 20–28 0.8718 (**−0.0042**).
+Reading: on plain zorse, averaging around the peak is mildly positive (consistent with the earlier wmil `swapeak`
+−0.0009 being ~neutral), and a late window costs ~0.004. That late-window cost is what a full-data member risks when its
+window is placed from fold peaks it cannot validate. `langur` (±3 jitter recipe) tests whether the jitter plateau shrinks it.
+
+### 2026-10-05 — `langur` vs `ningbing`: does the jitter plateau make weight averaging better? Yes, at every window
+
+Matched pair, same session, same seed, same `--swa-windows 11-19,12-20,16-24,20-28` (EMA-weight running averages, fixed 28
+epochs). `ningbing` = zorse recipe; `langur` = zorse + slice jitter ±3 (= `kaluta`'s recipe).
+
+| window | ningbing (zorse) | langur (+jitter ±3) | Δ |
+|---|---|---|---|
+| best single checkpoint | 0.8760 @ep13 | 0.8804 @ep18 | +0.0044 |
+| 11–19 (on the peak) | 0.8771 | 0.8802 | +0.0031 |
+| 12–20 (the full-data shipping window, centred on zorse's 5-fold peak mean 16) | 0.8771 | **0.8808** | **+0.0037** |
+| 16–24 (4 epochs late) | 0.8759 | 0.8802 | +0.0043 |
+| 20–28 (8 epochs late) | 0.8718 | 0.8775 | **+0.0057** |
+
+langur hard 0.7422 / typical 0.8921 (ningbing 0.7269 / 0.8885).
+
+Reading: the jitter arm is better at EVERY window, and the advantage GROWS as the window moves past the peak (+0.003 →
++0.006). A full-data member must place its window blind, so jitter's flatter plateau is worth most exactly there.
+Within langur, the late window costs −0.0029 against its own best (ningbing −0.0042).
+**Caution on size:** the best-checkpoint gap in this pair (+0.0044) is larger than in the earlier pair (kaluta vs zorse-f0,
++0.0013), and the replay itself moved −0.0018. The run-to-run noise on fold 0 is ~0.002 per run, so a single pair's
+difference is uncertain by ~0.003. The two pairs agree in sign at every measured point (peak, plateau, gap, all four
+windows), and that consistency is the evidence, not the magnitude. Promotion bar (0.8828 fold 0) is not met. The direct
+next use is a jitter ±3 variant of the FULL-DATA member (bharal/zorse full-data + EMA + window), where this effect is
+expected to pay. That needs a solo LB measurement before any blend weight (offset rule).
+
+### 2026-10-05 06:15 — `viscacha` (faithful AnyMC3D, ViT-S) STOPPED at epoch 5: optimisation instability (plumbing, not a verdict)
+
+First GPU run of `scripts/train_anymc3d_folds.py`. Startup checks passed (4407/4407 studies, view-LoRA on 25 layers × 6
+views, 1.381 M trainable, 609 s/epoch, peak 5.3 GB). Curve: val 0.6809 → 0.7063 → **0.6551 → 0.6538**; train AUC fell with
+it (0.7246 → 0.6563). Epoch-mean training loss ROSE every epoch (0.0706 → 0.0712 → 0.0720; epoch-5 steps 0.0775). Nothing
+non-finite. Training AUC falling together with val means an optimisation failure, not overfitting.
+Stopped (queue v2 killed first so `falanouc`, same trainer, did not start on the bug). Suspects, all choices the paper
+leaves unstated: constant lr with no warmup (queries/head at 1e-3 from step 0), no gradient clipping, and Eq.-5 pooling
+with no normalisation (a growing query norm can collapse the slice softmax). nn-forensics probe in progress:
+per-group gradient norms, query norms, slice/view attention entropy, logit spread, (A) as run vs (B) warmup + clip.
+Not registered on the leaderboard (not a result). Run dir `models/viscacha` kept for audit; the name is not reused.
+
+**06:20 — root cause found and fixed (nn-forensics: eval-path/gradient check).** `AnyMC3DNet` selected the per-view LoRA
+adapter through module state (`set_view`), and used timm's PER-BLOCK activation checkpointing. During backward a
+checkpointed block is RECOMPUTED, and at that moment the adapter state still points at the LAST view encoded. So views
+0..4 were recomputed through view 5's adapter, and their gradients were computed for the wrong function. Direct test
+(2 views, CPU, non-zero B): max relative gradient difference, checkpointing on vs off = **1.77** before the fix, **0.0**
+after. The CPU smoke test missed it because it ran with `--no-grad-ckpt`. Fix (`src/dualstage/anymc3d.py`): no timm block
+checkpointing; checkpoint once PER VIEW with the view index passed into the checkpointed call, so recomputation selects
+the same adapter. The forensics probe also showed the slice-attention entropy at ≈0.999 through step 225 (query
+gradients ~0.01 vs LoRA ~2–4): early on, Eq. 5 pooling behaves as a near-uniform mean over slices. That is the paper's
+formula, logged for interpretation, not changed. `viscacha` is void (corrupted gradients); rerun as **`springhare`**
+(identical config, fixed code) via `outputs/kouprey/queue_anymc3d_v3.sh` (springhare → falanouc → ratel → zorro → yapok),
+started 06:17.
+
+### 2026-10-05 09:30 — PROMOTED by the user: zorse + slice jitter ±3 → 5 folds (`kaluta-cv5`)
+
+User decision ("I want this promoted") after the matched pair langur 0.8804 vs ningbing 0.8760 (+0.0044, which also clears
+the +0.004 screen step) and the averaging result (better at every window). Recipe = `kaluta` exactly (zorse command +
+`--slice-aug-from-epoch 1 --slice-jitter 3`, EMA 0.999 confirmed in kaluta's curve, normal early stopping); `kaluta` is
+fold 0, and folds 1–4 train as `kaluta-f1..f4` (one dir per fold), then `wmil_merge_folds.py` → `kaluta-cv5` →
+`register_folds.py`. Control: `zorse-cv5` CV 0.8772 ± 0.0082 (0.8778 / 0.8652 / 0.8908 / 0.8759 / 0.8764), OOF 0.8768.
+Queue `outputs/kouprey/queue_v4.sh` (replaces v3; springhare keeps running on its own): springhare → kaluta-f1..f4
+(~8 h) → merge → falanouc → ratel → zorro → yapok. Read on all 5 folds with per-fold deltas vs zorse; noise per fold ~0.002.
+
+### 2026-10-05 10:40 — AnyMC3D "made to learn" (`degu`) + LoRA-vs-fine-tuning control (`tuco-tuco`), queued (user agreed)
+
+Diagnosis from `springhare` (faithful ViT-S, best 0.8187 @ep21): (1) underfitting: train AUC ~0.89 vs zorse ~0.95 at a
+similar train−val gap; (2) the paper's Eq. 5 slice pooling barely selects. From best.pt on 8 fold-0 studies: slice-attention
+normalised entropy **0.983** (1 = uniform), mean max slice weight 0.058 vs uniform 0.036, view-attention entropy 0.916; the
+query norms grew (1.4–7.5) but the per-slice CLS tokens barely differ along them. So the model averages 28 slices, while
+knee findings sit on a few slices.
+New opt-in options in `src/dualstage/anymc3d.py` / `scripts/train_anymc3d_folds.py` (defaults unchanged = faithful):
+`--per-finding` (12 slice queries per view + 12 task queries + a per-finding linear readout: the paper's per-task design
+inside one multi-label model), `--temperature` (learnable log-scale on both pooling softmaxes, init = the paper's),
+`--lora-mlp` (LoRA also on mlp.fc1/fc2), `--finetune-last N` (no LoRA; last N blocks trainable, `--lr-ft`).
+Checks (CPU, ViT-S, checkpointing ON): faithful config still 1.381 M trainable; made-to-learn 14.4 M (49 wrapped layers);
+fine-tune control 16.0 M (blocks 0–2 + patch-embed frozen); grads checkpointing on vs off identical (0.0) for all three;
+trainer smoke runs end to end for both new configs.
+Arms (ViT-B, fold 0, depth 28, batch 2, 100 ep / patience 10, queued after `falanouc` in `outputs/kouprey/queue_v5.sh`):
+- `degu` = per-finding + temperature + LoRA r32/α64 on attn+MLP @ lr 3e-4.
+- `tuco-tuco` = degu's pipeline with the last 9 blocks fine-tuned @ 8e-6 (as zorse) instead of LoRA: isolates LoRA vs FT.
+
+### 2026-10-05 14:20 — `springhare` (faithful AnyMC3D, ViT-S) done: fold 0 = 0.8277
+
+Identical to the void `viscacha` except for the per-view checkpointing fix. Best **0.8277 @ep36** (early stop ep46),
+hard 0.6616, typical 0.8423, train AUC at best 0.9337; 626 s/epoch, peak 5.2 GB; 46 epochs = 8.0 h. Curve: steady
+climb to ~0.80 by ep9, then a slow noisy rise (0.81–0.83) with the train−val gap widening to +0.12. vs zorse fold 0
+0.8778 (hard 0.7354): **−0.050**; vs the broken viscacha (peak 0.7063): the fix is confirmed in training.
+Diagnosis (logged at 10:40): underfitting relative to zorse (≈1.4 M trainable vs 60 M), and the paper's Eq. 5 slice
+pooling stays near-uniform (entropy 0.983 at the best checkpoint). That is the paper's formula, not a bug. This is
+the faithful ViT-S reference, a plumbing-cleared first run, not a verdict on the method: the ViT-B reference
+(`falanouc`) and the "made to learn" variant aimed at both measured failures (`degu`) are queued, with the LoRA-vs-FT
+control (`tuco-tuco`).
+- 2026-10-05 16:19 `kaluta-f1` (promoted ±3 jitter, fold 1): **0.8690 @ep16** vs zorse fold 1 0.8652 @ep18 (**+0.0038**);
+  train at best 0.9267 vs 0.9365, train−val gap +0.058 vs +0.071; validation held about +0.003 above zorse through ep24.
+  Folds so far: f0 +0.0013, f1 +0.0038. kaluta-f2 started.

@@ -117,6 +117,9 @@ def main() -> None:
     ap.add_argument("--enc-batch", type=int, default=48, help="48 = the token dump's batch (fp16 kernels are per size)")
     ap.add_argument("--tf32", type=int, default=1, help="cuda matmul TF32, as the token dump set it")
     ap.add_argument("--lift-batch", type=int, default=4)
+    ap.add_argument("--family", choices=["lift3d", "kouprey"], default="lift3d",
+                    help="kouprey = token-routed arms (lift3d.infer_kouprey.KoupreySystem); every stage up to the tokens "
+                         "is shared, only the lift + net differ")
     ap.add_argument("--timing-series", type=int, default=0,
                     help="also time 2D vs 3D decode, single worker, on this many sampled slot-series")
     args = ap.parse_args()
@@ -171,7 +174,11 @@ def main() -> None:
 
         if dev.type == "cuda":
             torch.cuda.reset_peak_memory_stats()
-        sysm = I.Lift3DSystem(dev, system, base=args.pkg, only_folds=[k], workers=args.workers,
+        if args.family == "kouprey":
+            from lift3d.infer_kouprey import KoupreySystem as SystemCls
+        else:
+            SystemCls = I.Lift3DSystem
+        sysm = SystemCls(dev, system, base=args.pkg, only_folds=[k], workers=args.workers,
                               study_batch=args.study_batch, enc_batch=args.enc_batch, lift_batch=args.lift_batch)
         mid = sysm.members[0][0]["id"]
         acc = {"manifest_mismatch": [], "frame_mismatch": [], "pixel_diff": 0, "pixel_total": 0,

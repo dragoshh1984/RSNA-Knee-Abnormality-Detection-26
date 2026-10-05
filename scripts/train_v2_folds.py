@@ -117,7 +117,7 @@ def xview_config(args):
         hb_stride=int(args.xv_hb_stride), lq=str(args.xv_lq), lq_join=str(args.xv_lq_join), lq_d=int(args.xv_lq_d),
         lq_heads=int(args.xv_lq_heads), lq_sigma_focal_mm=float(args.xv_lq_sigma_focal_mm),
         lq_sigma_diffuse_mm=float(args.xv_lq_sigma_diffuse_mm), lq_anchor_init=str(args.xv_lq_anchor_init),
-        lq_anchor_spread_mm=float(args.xv_lq_anchor_spread_mm),
+        lq_anchor_spread_mm=float(args.xv_lq_anchor_spread_mm), lq2=str(args.xv_lq2),
         kowari_on=args.xv_kowari > 0, kowari=float(args.xv_kowari),
         ringtail_on=args.xv_ringtail > 0, ringtail=float(args.xv_ringtail), anchor_mu=float(args.xv_anchor_mu),
         ema=float(args.xv_ema), seed=int(args.seed))
@@ -130,7 +130,13 @@ def xview_config(args):
     except ValueError as exc:
         raise SystemExit(f"xview: {exc}")
     bad = [name for name, on in (
-        ("--lora-r", int(args.lora_r) > 0), ("--fusion", bool(args.fusion)), ("--dpt", bool(args.dpt)),
+        # LoRA is allowed for the plain QUERY rows only (AnyMC3D arm `ratel`, 2026-10-04). Checked: with no teacher,
+        # no frozen tail and no anchor term, `first` (the first trainable block) is read by nothing; LoRA only
+        # rewrites Linear layers inside the encoder blocks and the queries read the encoder's output tokens; the
+        # deploy path (infer_v2.build_member) re-applies the adapters from the checkpoint's "lora" block.
+        ("--lora-r", int(args.lora_r) > 0 and not (cfg.lq and not cfg.needs_teacher and not cfg.needs_anchor
+                                                   and not cfg.needs_tokens)),
+        ("--fusion", bool(args.fusion)), ("--dpt", bool(args.dpt)),
         ("--spatial-pool", bool(args.spatial_pool)), ("--multi-cls", bool(args.multi_cls)),
         ("--label-q", args.label_q > 0), ("--slot-attn", args.slot_attn > 0),
         ("--window-depth", args.window_depth not in ("", "none")),
@@ -143,7 +149,9 @@ def xview_config(args):
         # its geometry is per batch either way. The training-only arms (tamandua / kowari / ringtail, with their
         # EMA teachers and frozen tails) have NOT been checked under full-data and stay refused.
         ("--full-data", bool(args.full_data) and not cfg.lq),
-        ("--train-only", bool(args.train_only))) if on]
+        # kouprey 2b phase A: training ONLY the second (ROI-grid) query head on a frozen warm-started model is safe --
+        # no teacher / frozen tail involved; every other --train-only + xview combination stays refused.
+        ("--train-only", bool(args.train_only) and not (cfg.lq2 and args.train_only.strip() == "xv_lq2."))) if on]
     if bad:
         raise SystemExit(f"xview arms are not wired together with {bad}")
     if cfg.needs_anchor and args.unfreeze_last <= 0:
@@ -161,7 +169,8 @@ def xview_model_kwargs(args) -> dict:
                 xv_hb_anchors=cfg.hb_anchors, xv_hb_topk=cfg.hb_topk, xv_seed=cfg.seed,
                 xv_lq=cfg.lq, xv_lq_join=cfg.lq_join, xv_lq_d=cfg.lq_d, xv_lq_heads=cfg.lq_heads,
                 xv_lq_sigma_focal_mm=cfg.lq_sigma_focal_mm, xv_lq_sigma_diffuse_mm=cfg.lq_sigma_diffuse_mm,
-                xv_lq_anchor_init=cfg.lq_anchor_init, xv_lq_anchor_spread_mm=cfg.lq_anchor_spread_mm)
+                xv_lq_anchor_init=cfg.lq_anchor_init, xv_lq_anchor_spread_mm=cfg.lq_anchor_spread_mm,
+                xv_lq2=cfg.lq2)
 
 
 def gate_report(model) -> dict[str, float]:
@@ -225,6 +234,65 @@ def intensity_bag(imgs: torch.Tensor, p: float) -> torch.Tensor:
         z[blur] = flat.reshape(n, K, C, H, W)
     out = on * z + (1.0 - on) * x
     return (out.clamp(0, 1) * 255.0).round().to(imgs.dtype)
+
+
+def paper_intensity_bag(imgs: torch.Tensor) -> torch.Tensor:
+    """AnyMC3D's nnU-Net intensity augmentation (arXiv 2512.12887, App. A3), per (study, slot).
+
+    Each op is drawn once per series and shared by all its triplets and slices, as the paper applies it to the 3D
+    volume. Independent probabilities, in nnU-Net order: Gaussian noise p 0.25 (sigma U(0, 0.1) x the series std:
+    batchgenerators' `noise_variance` is used as the normal's std on z-scored data); Gaussian blur p 0.2 (sigma U(0.5, 1.0) px); brightness
+    x U(0.75, 1.25) p 0.15; contrast x U(0.75, 1.25) about the mean, clipped to the series range, p 0.15;
+    low-resolution simulation p 0.2 (nearest downsample by U(0.5, 1), bilinear back up); gamma U(0.7, 1.5) on the
+    min-max-rescaled series with inversion p 0.1, then without inversion p 0.3.
+    ``imgs`` (B, S, K, 3, H, W) uint8 -> same shape/dtype. Absent slots are zeros and are masked downstream.
+    """
+    import torch.nn.functional as F
+    B, S, K, C, H, W = imgs.shape
+    dev = imgs.device
+    x = imgs.float() / 255.0
+    sh = (B, S, 1, 1, 1, 1)
+
+    def on(p: float) -> torch.Tensor:
+        return (torch.rand(sh, device=dev) < p).float()
+
+    def u(lo: float, hi: float) -> torch.Tensor:
+        return torch.empty(sh, device=dev).uniform_(lo, hi)
+
+    dims = (2, 3, 4, 5)
+    std = x.std(dim=dims, keepdim=True)
+    x = x + on(0.25) * torch.randn_like(x) * u(0.0, 0.1) * std      # batchgenerators draws the STD from (0, 0.1)
+    blur = (torch.rand(B, S, device=dev) < 0.2)
+    if bool(blur.any()):
+        part = x[blur]                                               # (n, K, C, H, W)
+        n = part.shape[0]
+        sig = torch.empty(n, device=dev).uniform_(0.5, 1.0)
+        r = torch.arange(-2, 3, device=dev, dtype=torch.float32)
+        k1 = torch.exp(-(r[None, :] ** 2) / (2 * sig[:, None] ** 2))
+        k1 = k1 / k1.sum(1, keepdim=True)                            # (n, 5), one kernel per series
+        flat = part.reshape(n, K * C, H, W).transpose(0, 1)          # (K*C, n, H, W): series as channels
+        flat = F.conv2d(F.pad(flat, (2, 2, 0, 0), mode="replicate"), k1.view(n, 1, 1, 5), groups=n)
+        flat = F.conv2d(F.pad(flat, (0, 0, 2, 2), mode="replicate"), k1.view(n, 1, 5, 1), groups=n)
+        x[blur] = flat.transpose(0, 1).reshape(n, K, C, H, W)
+    x = x * (1.0 + on(0.15) * (u(0.75, 1.25) - 1.0))
+    lo, hi = x.amin(dim=dims, keepdim=True), x.amax(dim=dims, keepdim=True)
+    mean = x.mean(dim=dims, keepdim=True)
+    c_on = on(0.15)
+    x = c_on * ((x - mean) * u(0.75, 1.25) + mean).clamp(lo, hi) + (1.0 - c_on) * x
+    lowres = (torch.rand(B, S, device=dev) < 0.2)
+    for i in torch.nonzero(lowres, as_tuple=False).tolist():
+        f = float(torch.empty(1).uniform_(0.5, 1.0))
+        v = x[i[0], i[1]]                                            # (K, C, H, W)
+        small = F.interpolate(v, size=(max(1, int(H * f)), max(1, int(W * f))), mode="nearest")
+        x[i[0], i[1]] = F.interpolate(small, size=(H, W), mode="bilinear", align_corners=False)
+    for p_g, invert in ((0.1, True), (0.3, False)):
+        g_on = on(p_g)
+        lo, hi = x.amin(dim=dims, keepdim=True), x.amax(dim=dims, keepdim=True)
+        rng = (hi - lo).clamp_min(1e-6)
+        z = ((x - lo) / rng).clamp(0, 1)
+        z = 1.0 - (1.0 - z) ** u(0.7, 1.5) if invert else z ** u(0.7, 1.5)
+        x = g_on * (z * rng + lo) + (1.0 - g_on) * x
+    return (x.clamp(0, 1) * 255.0).round().to(imgs.dtype)
 
 
 def elastic_bag(imgs: torch.Tensor, p: float, alpha: float = 0.03, grid: int = 4) -> torch.Tensor:
@@ -586,6 +654,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                   ("" if args.lora_lr_ratio <= 0 else f"+lr{args.lora_lr_ratio:g}")
         log(f"  encoder: {variant} r={lora_r} a={args.lora_alpha:g} on {wrapped} layers "
             f"({trn / 1e6:.3f}M trainable), frozen {frozen / 1e6:.2f}M")
+        if args.grad_ckpt:
+            model.set_grad_ckpt(True)
+            log("  encoder: activation checkpointing ON (--grad-ckpt)")
     elif args.unfreeze_last > 0:
         fr, trn = model.unfreeze_last(args.unfreeze_last)
         log(f"  encoder: last {args.unfreeze_last} blocks trainable ({trn / 1e6:.2f}M), "
@@ -650,6 +721,7 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
     groups = model.param_groups(
         args.lr_encoder, args.lr_new,
         lora_lr_ratio=(args.lora_lr_ratio if lora_r > 0 else 0.0),
+        encoder_weight_decay=(args.lora_wd if lora_r > 0 else None),
         **({"lr_xview": xcfg.lr} if xcfg is not None else {}))
     if xaux is not None:
         groups += xaux.param_groups(args.lr_new, dcfg.WEIGHT_DECAY)
@@ -738,6 +810,11 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             f"from the 5 published GRADES, live-vs-bank, bank detached")
     best, best_ep, best_pv, best_state = -1.0, -1, None, None
     swa_state, swa_n, swa_last = None, 0, -1      # --full-data weight average (CPU, float32)
+    # --swa-windows: several weight averages over different epoch windows of ONE trajectory, each scored on the
+    # holdout at the end. Measures how much a misplaced window costs, which is what a full-data run risks.
+    mw_windows = [tuple(int(x) for x in w.split("-")) for w in args.swa_windows.split(",")] if args.swa_windows else []
+    mw_state = {w: None for w in mw_windows}
+    mw_n = {w: 0 for w in mw_windows}
     t0 = time.time()
 
     # --resume: pick a fold back up mid-flight. Without this, ANY interruption costs the whole
@@ -851,13 +928,21 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             # xview: record the triplet centres (no extra `_RNG` draw) and the generator state before the affine
             # augment, so every token can be placed in patient mm (`xview.replay_affine_theta`, fork_rng).
             cen = np.full((len(sel), M.shape[1], args.k_train), -1, np.int64) if xaux is not None else None
+            # Scheduled slice augmentation (user idea 2026-10-04): from --slice-aug-from-epoch on, the triplet centres
+            # are jittered by up to --slice-jitter slices instead of 1, so the per-study slice set (and, for the
+            # ROI-grid head, the voxel coverage) changes more from epoch to epoch. Centres are still recorded in `cen`,
+            # so per-token geometry stays exact. Evaluation is untouched (fixed k_eval spread).
+            jit = (args.slice_jitter if args.slice_aug_from_epoch > 0 and ep + 1 >= args.slice_aug_from_epoch
+                   else 1.0)
             imgs = torch.from_numpy(
-                load_triplets(C, ND, sel, args.k_train, True, _RNG, centres_out=cen)).to(dev)
+                load_triplets(C, ND, sel, args.k_train, True, _RNG, max_jit=jit, centres_out=cen)).to(dev)
             sh = imgs.shape
             rng_pre_aug = xview.rng_snapshot(dev) if xaux is not None else None
             imgs = affine_augment(imgs.reshape(-1, *sh[-3:])).reshape(sh)
             if args.intensity_p > 0:
                 imgs = intensity_bag(imgs, args.intensity_p)
+            if args.paper_aug:
+                imgs = paper_intensity_bag(imgs)
             if args.elastic_p > 0:
                 imgs = elastic_bag(imgs, args.elastic_p, args.elastic_alpha)
             m = drop_slots(torch.from_numpy(M[sel]).to(dev), dcfg.SLOT_DROP_P).bool()
@@ -1061,6 +1146,21 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 swa_last = ep + 1
                 log(f"  weight average: added epoch {ep + 1} ({swa_n} epoch(s) averaged"
                     f"{', from the EMA weights' if ema is not None else ''})")
+        for w in mw_windows:
+            if w[0] <= ep + 1 <= w[1]:
+                # Same source as the --swa-only window: the EMA weights when EMA is on.
+                cur = (ema.module if ema is not None else model).state_dict()
+                mw_n[w] += 1
+                if mw_state[w] is None:
+                    mw_state[w] = {k: (v.detach().float().cpu().clone() if v.is_floating_point()
+                                       else v.detach().cpu().clone()) for k, v in cur.items()}
+                else:
+                    for k, v in cur.items():
+                        if v.is_floating_point():
+                            mw_state[w][k].mul_((mw_n[w] - 1) / mw_n[w]).add_(v.detach().float().cpu(),
+                                                                             alpha=1.0 / mw_n[w])
+                        else:
+                            mw_state[w][k] = v.detach().cpu().clone()
         if (args.swa_only or not args.full_data) and d > best:
             best, best_ep, best_pv = d, ep + 1, pv.copy()
             src = ema.module if ema_sel else model
@@ -1092,6 +1192,11 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         if args.full_data:
             if ep + 1 >= args.swa_end:
                 log(f"  full-data: reached --swa-end {args.swa_end}, stopping")
+                break
+        elif mw_windows:
+            # Early stopping is off: a late window must be filled even after the peak, that is the point.
+            if ep + 1 >= max(b for _, b in mw_windows):
+                log(f"  --swa-windows: reached the last window end {ep + 1}, stopping")
                 break
         elif args.patience and (ep + 1) - best_ep >= args.patience:
             # The fold-1 probe peaked at 17 and spent the next 10 epochs drifting DOWN while
@@ -1140,6 +1245,25 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             log("  the AVERAGE beats the val-optimal checkpoint; shipping the average")
             best, best_ep, best_pv = d_swa, swa_last, pv_swa
             best_state = {k: v.detach().cpu().clone() for k, v in avg.items()}
+
+    if mw_windows:
+        ref = model.state_dict()
+        keep = {k: v.detach().cpu().clone() for k, v in ref.items()}
+        res = []
+        for w in mw_windows:
+            if mw_state[w] is None:
+                raise SystemExit(f"--swa-windows: window {w[0]}-{w[1]} received no epochs")
+            model.load_state_dict({k: (v.to(ref[k].dtype) if v.is_floating_point() else v)
+                                   for k, v in mw_state[w].items()})
+            pv_w, _ = predict(model, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+            d_w = macro_auc(yv, pv_w)
+            res.append({"window": list(w), "n_averaged": mw_n[w], "auc": d_w, "delta_vs_best": d_w - best})
+            log(f"  SWA WINDOW {w[0]}-{w[1]} ({mw_n[w]} epochs) -> HELD-OUT fold-{fold} AUC {d_w:.4f}  "
+                f"vs val-optimal {best:.4f} @ep{best_ep}  delta {d_w - best:+.4f}")
+        model.load_state_dict(keep)
+        # best.pt / preds stay the val-optimal checkpoint: the windows are a measurement, not a selection.
+        (args.out / f"swa_windows_fold{fold}.json").write_text(json.dumps(
+            {"fold": fold, "best_auc": best, "best_epoch": best_ep, "windows": res}, indent=1))
 
     if best_state is None and best_ep > 0:
         # Resumed and never beat the pre-resume best: the artifacts for it are already on disk.
@@ -1192,6 +1316,11 @@ def main() -> None:
                     help="DoRA: adapt direction only, keep a learnable magnitude per row")
     ap.add_argument("--lora-plain-scaling", action="store_true",
                     help="use alpha/r instead of rsLoRA's alpha/sqrt(r)")
+    ap.add_argument("--grad-ckpt", action="store_true",
+                    help="with --lora-r: activation checkpointing over the encoder blocks (LoRA trains every block, "
+                         "so backward otherwise keeps all 12 blocks' activations)")
+    ap.add_argument("--lora-wd", type=float, default=None,
+                    help="weight decay of the LoRA/encoder groups only (default: the project's 0.02). AnyMC3D: 1e-5")
     ap.add_argument("--lora-lr-ratio", type=float, default=16.0,
                     help="LoRA+: lr(B) = ratio * lr(A). 0 disables the split.")
     ap.add_argument("--seed", type=int, default=2026)
@@ -1281,6 +1410,9 @@ def main() -> None:
                     help="probability of mirroring a study to the opposite knee, swapping "
                          "the medial/lateral label pairs. Breaks the positional shortcut the "
                          "left-knee normalisation hands the four side-defined labels.")
+    ap.add_argument("--paper-aug", action="store_true",
+                    help="AnyMC3D (arXiv 2512.12887) augmentation: rot +-30 p0.2, zoom 0.7-1.4 p0.2, per-series "
+                         "noise/blur/brightness/contrast/low-res/gamma (paper_intensity_bag). No flips.")
     ap.add_argument("--aug-rot", type=float, default=None, help="override AUG_ROT_DEG (default 8)")
     ap.add_argument("--aug-shift", type=float, default=None, help="override AUG_SHIFT (default 0.05)")
     ap.add_argument("--aug-scale", type=float, default=None, help="override AUG_SCALE, zoom-in only (default 0.08)")
@@ -1449,6 +1581,11 @@ def main() -> None:
                          "a full-data member: 80%% vs 100%% of studies, AND best.pt vs an averaged window. The\n"
                          "+0.017 gap between 56174562 and 56177732 conflates both and has never been split.\n"
                          "Scores BOTH the averaged weights and the val-optimal checkpoint on the same holdout.")
+    ap.add_argument("--swa-windows", default="",
+                    help="comma list of a-b epoch windows (1-based, inclusive), e.g. 11-19,20-28. Keeps one weight "
+                         "average per window (EMA weights when EMA is on) over a normal fold, disables early "
+                         "stopping, stops at the last window end and scores every average on the holdout "
+                         "(swa_windows_fold{k}.json). best.pt stays the val-optimal checkpoint.")
     ap.add_argument("--swa-start", type=int, default=22, help="--full-data: first epoch (1-based) in the weight average")
     ap.add_argument("--swa-end", type=int, default=30, help="--full-data: last epoch (1-based) in the weight average; training stops here")
     ap.add_argument("--ema-decay", type=float, default=0.0,
@@ -1486,9 +1623,17 @@ def main() -> None:
     ap.add_argument("--xv-hb-topk", type=int, default=8)
     ap.add_argument("--xv-hb-stride", type=int, default=3)
     # learned anatomical query tokens (NEXT_STEPS_queries.md, src/dualstage/queries.py); "" = off
-    ap.add_argument("--xv-lq", default="", choices=["", "anchor", "series", "compartment", "free"],
+    ap.add_argument("--xv-lq", default="", choices=["", "anchor", "series", "compartment", "free", "roigrid"],
                     help="query row: anchor (12 finding queries, 3D anchors) | series (6x12 factorised, 2D) | "
-                         "compartment (7 anchored compartments, hard table) | free (12 queries, no anchors)")
+                         "compartment (7 anchored compartments, hard table) | free (12 queries, no anchors) | "
+                         "roigrid (kouprey anatomical ROI voxel grids + 3D CNN on the fine-tuned tokens)")
+    ap.add_argument("--slice-aug-from-epoch", type=int, default=0,
+                    help="from this (1-based, run-relative) epoch on, jitter triplet centres by --slice-jitter slices "
+                         "instead of 1 (scheduled slice augmentation); 0 = off, behaviour unchanged")
+    ap.add_argument("--slice-jitter", type=float, default=3.0, help="max triplet-centre jitter once slice aug is on")
+    ap.add_argument("--xv-lq2", default="", choices=["", "roigrid"],
+                    help="second, additive query head on the same tokens: roigrid on top of --xv-lq anchor "
+                         "(kouprey phase 2b: bharal's anchor queries kept + anatomical ROI grids)")
     ap.add_argument("--xv-lq-join", default="add", choices=["add", "reweight", "replace"],
                     help="add: base + alpha*query (alpha init 0) | reweight: token score into the base readout "
                          "(beta init 0) | replace: query logits only")
@@ -1520,6 +1665,16 @@ def main() -> None:
     Y, W, label_src = load_targets(pd.read_csv(PROJECT / "data" / "train.csv"), uids)
     log(f"LABEL SET: {label_src}")   # provenance: which table produced these targets
     log(f"  target mean {Y.mean():.4f}  weight mean {W.mean():.4f}")
+    if args.paper_aug:
+        # AnyMC3D (arXiv 2512.12887, App. A3) geometric settings, 2D in-plane version: rotation +-30 deg with p 0.2,
+        # zoom U(0.7, 1.4) with p 0.2 (zoom-OUT included, unlike the project default). Translation stays the project's
+        # +-5 % (the paper's +-10 voxels of 320 is ~3 %). No flips: laterality is normalised from headers and the
+        # anchored queries encode anatomy (see rsna_baseline.train.augment.augment). Explicit --aug-* flags still win.
+        for _name, _val in (("AUG_ROT_DEG", 30.0), ("AUG_P_ROT", 0.2), ("AUG_SCALE_LO", 0.7),
+                            ("AUG_SCALE", 0.7), ("AUG_P_SCALE", 0.2)):
+            setattr(_augmod, _name, _val)
+        log("  PAPER AUG: rot +-30 p0.2, zoom 0.7-1.4 p0.2, + paper_intensity_bag (noise/blur/brightness/contrast/"
+            "low-res/gamma); no flips")
     for _name, _val in (("AUG_ROT_DEG", args.aug_rot), ("AUG_SHIFT", args.aug_shift),
                         ("AUG_SCALE", args.aug_scale), ("AUG_INTENSITY", args.aug_intensity)):
         if _val is not None:
@@ -1559,6 +1714,13 @@ def main() -> None:
     log(f"cache {C.shape}; meta {META.shape}; patience {args.patience}; "
         f"folds {args.folds}; {args.backbone} unfreeze_last={args.unfreeze_last}")
 
+    if args.swa_windows:
+        if args.full_data or args.swa_only or args.resume:
+            raise SystemExit("--swa-windows is a held-out measurement: not with --full-data, --swa-only or --resume")
+        for w in args.swa_windows.split(","):
+            a, b = (int(x) for x in w.split("-"))
+            if not 1 <= a <= b <= args.epochs:
+                raise SystemExit(f"--swa-windows: bad window {w!r} for --epochs {args.epochs}")
     if args.full_data:
         if len(args.folds.split(",")) != 1:
             raise SystemExit("--full-data trains one model: pass a single --folds value (its studies are the in-sample monitor)")
@@ -1604,6 +1766,8 @@ def main() -> None:
                            "lora_dora": bool(args.lora_dora),
                            "lora_rslora": not args.lora_plain_scaling,
                            "lora_lr_ratio": float(args.lora_lr_ratio),
+                           "lora_wd": args.lora_wd,
+                           "paper_aug": bool(args.paper_aug),
                            "lora_targets": args.lora_targets,
                            "mirror_p": float(args.mirror_p),
                            "label_q": int(args.label_q),
@@ -1614,7 +1778,10 @@ def main() -> None:
                            "rank_lambda": float(args.rank_lambda),
                            "rank_shuffle": bool(args.rank_shuffle),
                            "swa_only": bool(args.swa_only),
+                           "swa_windows": str(args.swa_windows),
                            "train_frac": float(args.train_frac),
+                           "slice_aug_from_epoch": int(args.slice_aug_from_epoch),
+                           "slice_jitter": float(args.slice_jitter),
                            "rank_bank": int(args.rank_bank),
                            "grade_weight": float(args.grade_weight),
                            "subset_distill": float(args.subset_distill),

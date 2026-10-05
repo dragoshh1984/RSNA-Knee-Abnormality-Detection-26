@@ -36,6 +36,8 @@ CONVENTIONS (read the code they mirror before changing any of them)
 
 from __future__ import annotations
 
+from .queries import GEOMETRY_ROWS
+
 import copy
 import math
 import time
@@ -83,9 +85,13 @@ def replay_affine_theta(state: torch.Tensor, n: int, dev: torch.device, augmod) 
         else:
             torch.set_rng_state(state)
         rot = (torch.rand(n, device=dev) - 0.5) * 2 * (augmod.AUG_ROT_DEG * np.pi / 180)
-        sc = 1.0 + torch.rand(n, device=dev) * augmod.AUG_SCALE
+        sc = getattr(augmod, "AUG_SCALE_LO", 1.0) + torch.rand(n, device=dev) * augmod.AUG_SCALE
         tx = (torch.rand(n, device=dev) - 0.5) * 2 * augmod.AUG_SHIFT
         ty = (torch.rand(n, device=dev) - 0.5) * 2 * augmod.AUG_SHIFT
+        if getattr(augmod, "AUG_P_ROT", 1.0) < 1.0:
+            rot = rot * (torch.rand(n, device=dev) < augmod.AUG_P_ROT)
+        if getattr(augmod, "AUG_P_SCALE", 1.0) < 1.0:
+            sc = torch.where(torch.rand(n, device=dev) < augmod.AUG_P_SCALE, sc, torch.ones_like(sc))
         cos, sin = torch.cos(rot) / sc, torch.sin(rot) / sc
         theta = torch.zeros(n, 2, 3, device=dev, dtype=torch.float32)
         theta[:, 0, 0], theta[:, 0, 1], theta[:, 0, 2] = cos, -sin, tx
@@ -971,6 +977,7 @@ class XviewConfig:
     lq_sigma_diffuse_mm: float = 40.0
     lq_anchor_init: str = "anatomical"   # anatomical | random (mechanism control) | frozen
     lq_anchor_spread_mm: float = 35.0
+    lq2: str = ""                        # second, additive query head: "roigrid" on top of a geometry row (kouprey 2b)
     kowari_on: bool = False
     kowari: float = 0.0
     kowari_per_study: int = 64
@@ -1015,6 +1022,10 @@ class XviewConfig:
             from .queries import JOINS, ROWS
             if self.lq not in ROWS or self.lq_join not in JOINS:
                 raise ValueError(f"queries: row {self.lq!r} not in {ROWS} or join {self.lq_join!r} not in {JOINS}")
+        if self.lq2:
+            from .queries import GEOMETRY_ROWS
+            if self.lq2 != "roigrid" or self.lq not in GEOMETRY_ROWS:
+                raise ValueError(f"queries: lq2 must be 'roigrid' on top of a geometry row, got lq={self.lq!r} lq2={self.lq2!r}")
         if self.geometry not in ("own", "partner"):
             raise ValueError(f"xv geometry {self.geometry!r}")
         if self.geometry == "partner" and not self.kiang:
@@ -1129,7 +1140,7 @@ class XviewAux:
         if cfg.hellbender:
             tri, grid = anchor_projection(g, self.model.xv_hb.anchor_mm.detach().float().cpu())
             mg.update(hb_tri=tri, hb_grid=grid)
-        if cfg.lq in ("anchor", "compartment"):
+        if cfg.lq in GEOMETRY_ROWS:
             mg.update(xyz=g.xyz, ok=g.ok)
         out: dict = {"g": g, "model": {kk: vv.to(self.dev, non_blocking=True) for kk, vv in mg.items()} or None}
         if train:

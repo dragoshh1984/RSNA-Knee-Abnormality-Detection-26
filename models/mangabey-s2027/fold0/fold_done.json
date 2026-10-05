@@ -1,0 +1,1 @@
+{"fold": 0, "best_holdout": 0.8374068172472663, "best_epoch": 28, "last_epoch": 40, "last_holdout": 0.8307151979531496, "train_clean_best": 0.9077133232557605, "hard": 0.7032455281088686, "typical": 0.8501742579585395, "n_holdout": 881, "sec": 5887}

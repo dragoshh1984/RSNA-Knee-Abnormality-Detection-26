@@ -1,0 +1,48 @@
+{
+ "cv_mean": 0.8377340206581881,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold0": 0.8377340206581881
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8377340206581881,
+   "best_epoch": 33,
+   "last_epoch": 45,
+   "last_holdout": 0.8327762434293269,
+   "train_clean_best": 0.9045999194262806,
+   "hard": 0.7026564107609913,
+   "typical": 0.8486771284886175,
+   "n_holdout": 881,
+   "sec": 7665
+  }
+ ],
+ "epochs": 60,
+ "img": 336,
+ "slices": "all",
+ "seed": 2026,
+ "wall_time_s": 7675,
+ "variant": {
+  "design": "lift3d",
+  "arm": "kodkod",
+  "family": "kouprey",
+  "token_cache": "cache/lift3d_slices_336 (raw pixels)",
+  "encoder": "3D ResNet width 32, from scratch",
+  "pca": null,
+  "grid": "128^3 @ 1.0 mm, pool 2",
+  "batch": 16,
+  "lr": 0.003,
+  "head_lr_mult": 1.0,
+  "wd": 0.02,
+  "slot_drop": 0.25,
+  "token_drop": 0.2,
+  "jitter": true,
+  "jitter_scale": 1.0,
+  "readout": "GAP||GMP -> MLP",
+  "patience": 12,
+  "labels": "read_labels(); 58/4407 studies fully annotated (gold)",
+  "overfit": 0,
+  "mixed_position_rule": "ref-slot centre; slots >100 mm away absent"
+ }
+}

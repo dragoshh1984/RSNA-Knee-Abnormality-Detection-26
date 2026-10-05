@@ -9,6 +9,11 @@ import torch.nn.functional as F
 from .. import config
 from ..config import AUG_INTENSITY, AUG_ROT_DEG, AUG_SCALE, AUG_SHIFT
 
+# Overridable per run (train_v2_folds --paper-aug). Defaults reproduce the original zoom-in-only, always-on jitter.
+AUG_SCALE_LO = 1.0     # sc ~ U(AUG_SCALE_LO, AUG_SCALE_LO + AUG_SCALE); < 1 zooms out
+AUG_P_ROT = 1.0        # probability an image is rotated at all
+AUG_P_SCALE = 1.0      # probability an image is rescaled at all
+
 
 def coarse_dropout(x, p=None, holes=None, h_frac=None, w_frac=None):
     """Erase a few axis-aligned boxes per slot-image (albumentations CoarseDropout).
@@ -110,9 +115,16 @@ def augment(imgs):
     # Zoom in only. `border` padding repeats the edge row outward, and the edge of this
     # crop is where the popliteal fossa sits; zooming out would fabricate tissue exactly
     # where a Baker cyst is looked for.
-    sc = 1.0 + torch.rand(n, device=dev) * AUG_SCALE
+    sc = AUG_SCALE_LO + torch.rand(n, device=dev) * AUG_SCALE
     tx = (torch.rand(n, device=dev) - 0.5) * 2 * AUG_SHIFT
     ty = (torch.rand(n, device=dev) - 0.5) * 2 * AUG_SHIFT
+    # Optional per-image gating (AnyMC3D's nnU-Net recipe applies rotation and zoom with p=0.2). The extra draws
+    # happen only when a probability is < 1, so the default stream stays bit-identical; xview.replay_affine_theta
+    # mirrors this block draw for draw.
+    if AUG_P_ROT < 1.0:
+        rot = rot * (torch.rand(n, device=dev) < AUG_P_ROT)
+    if AUG_P_SCALE < 1.0:
+        sc = torch.where(torch.rand(n, device=dev) < AUG_P_SCALE, sc, torch.ones_like(sc))
     cos, sin = torch.cos(rot) / sc, torch.sin(rot) / sc
     theta = torch.zeros(n, 2, 3, device=dev, dtype=torch.float32)
     theta[:, 0, 0], theta[:, 0, 1], theta[:, 0, 2] = cos, -sin, tx

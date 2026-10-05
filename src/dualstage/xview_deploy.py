@@ -20,6 +20,8 @@ read one. Measured on the local corpus at ~0.4 ms per slice with 8 threads.
 
 from __future__ import annotations
 
+from .queries import GEOMETRY_ROWS
+
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -168,7 +170,7 @@ class DeployXgeo:
 
         g = self.geom.batch_geometry(sel, centres, None, present, k)
         mg: dict = {}
-        if self.cfg.lq in ("anchor", "compartment"):
+        if self.cfg.lq in GEOMETRY_ROWS:
             mg.update(xyz=g.xyz, ok=g.ok)
         if self.cfg.kiang:
             mg.update(xyz=g.xyz, ok=g.ok,

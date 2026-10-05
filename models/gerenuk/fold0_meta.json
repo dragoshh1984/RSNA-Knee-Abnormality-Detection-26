@@ -1,0 +1,621 @@
+{
+ "arm": "kouprey",
+ "run": "gerenuk",
+ "fold": 0,
+ "params": 14365644,
+ "n_train": 3526,
+ "n_val": 881,
+ "init_loss": 0.5139036178588867,
+ "init_loss_expected": 0.5139036178588867,
+ "init_loss_expected_note": "weighted BCE at p=0.5 on the same batch",
+ "init_mean_prob": 0.5,
+ "loss_weight_audit": {
+  "mean_w": 0.776547372341156,
+  "gold_studies": 47,
+  "gold_share_of_total_weight": 0.051495447754859924
+ },
+ "clip": 5.0,
+ "arch": [
+  {
+   "name": "stem.0.0.convs.0.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    128,
+    128,
+    128
+   ],
+   "n_params": 10400
+  },
+  {
+   "name": "stem.0.0.convs.0.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    32,
+    128,
+    128,
+    128
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "stem.0.0.convs.0.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    32,
+    128,
+    128,
+    128
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "stem.0.0.convs.1.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    128,
+    128,
+    128
+   ],
+   "n_params": 27680
+  },
+  {
+   "name": "stem.0.0.convs.1.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    32,
+    128,
+    128,
+    128
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "stem.0.0.convs.1.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    32,
+    128,
+    128,
+    128
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.0.0.convs.0.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    64,
+    64,
+    64
+   ],
+   "n_params": 55360
+  },
+  {
+   "name": "body.0.0.convs.0.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    64,
+    64,
+    64,
+    64
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.0.0.convs.0.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    64,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.0.0.convs.1.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    64,
+    64,
+    64
+   ],
+   "n_params": 110656
+  },
+  {
+   "name": "body.0.0.convs.1.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    64,
+    64,
+    64,
+    64
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.0.0.convs.1.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    64,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.1.0.convs.0.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    32,
+    32,
+    32
+   ],
+   "n_params": 221312
+  },
+  {
+   "name": "body.1.0.convs.0.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    128,
+    32,
+    32,
+    32
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.1.0.convs.0.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    128,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.1.0.convs.1.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    32,
+    32,
+    32
+   ],
+   "n_params": 442496
+  },
+  {
+   "name": "body.1.0.convs.1.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    128,
+    32,
+    32,
+    32
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.1.0.convs.1.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    128,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.2.0.convs.0.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    16,
+    16,
+    16
+   ],
+   "n_params": 884992
+  },
+  {
+   "name": "body.2.0.convs.0.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    256,
+    16,
+    16,
+    16
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.2.0.convs.0.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    256,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.2.0.convs.1.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    16,
+    16,
+    16
+   ],
+   "n_params": 1769728
+  },
+  {
+   "name": "body.2.0.convs.1.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    256,
+    16,
+    16,
+    16
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.2.0.convs.1.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    256,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.3.0.convs.0.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    320,
+    8,
+    8,
+    8
+   ],
+   "n_params": 2212160
+  },
+  {
+   "name": "body.3.0.convs.0.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    320,
+    8,
+    8,
+    8
+   ],
+   "n_params": 640
+  },
+  {
+   "name": "body.3.0.convs.0.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    320,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.3.0.convs.1.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    320,
+    8,
+    8,
+    8
+   ],
+   "n_params": 2765120
+  },
+  {
+   "name": "body.3.0.convs.1.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    320,
+    8,
+    8,
+    8
+   ],
+   "n_params": 640
+  },
+  {
+   "name": "body.3.0.convs.1.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    320,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.4.0.convs.0.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    320,
+    4,
+    4,
+    4
+   ],
+   "n_params": 2765120
+  },
+  {
+   "name": "body.4.0.convs.0.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    320,
+    4,
+    4,
+    4
+   ],
+   "n_params": 640
+  },
+  {
+   "name": "body.4.0.convs.0.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    320,
+    4,
+    4,
+    4
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.4.0.convs.1.conv",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    320,
+    4,
+    4,
+    4
+   ],
+   "n_params": 2765120
+  },
+  {
+   "name": "body.4.0.convs.1.norm",
+   "type": "InstanceNorm3d",
+   "out_shape": [
+    2,
+    320,
+    4,
+    4,
+    4
+   ],
+   "n_params": 640
+  },
+  {
+   "name": "body.4.0.convs.1.act",
+   "type": "LeakyReLU",
+   "out_shape": [
+    2,
+    320,
+    4,
+    4,
+    4
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "head.0",
+   "type": "Linear",
+   "out_shape": [
+    2,
+    256
+   ],
+   "n_params": 327936
+  },
+  {
+   "name": "head.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "head.2",
+   "type": "Dropout",
+   "out_shape": [
+    2,
+    256
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "head.3",
+   "type": "Linear",
+   "out_shape": [
+    2,
+    12
+   ],
+   "n_params": 3084
+  }
+ ],
+ "groups": {
+  "stem": 38208,
+  "body": 13996416,
+  "head": 331020
+ },
+ "label_src": "read_labels(); 58/4407 studies fully annotated (gold)",
+ "olinguito_rms": null,
+ "config": {
+  "arm": "kouprey",
+  "grid_n": "128",
+  "voxel_mm": "1.0",
+  "pool": "2",
+  "width": "32",
+  "encoder": "triad",
+  "triad_ckpt": "/home/babi/projects/rsna-knee-abnormality-2026/cache/external/triad/Triad-PlainConvUNet-MAE.pth",
+  "int_aug": "0.0",
+  "ema": "0.0",
+  "folds": "0",
+  "epochs": "60",
+  "patience": "12",
+  "batch": "8",
+  "eval_batch": "8",
+  "lr": "0.0002",
+  "head_lr_mult": "5.0",
+  "wd": "0.02",
+  "clip": "5.0",
+  "slot_drop": "0.15",
+  "token_drop": "0.1",
+  "jitter": "1",
+  "jitter_scale": "1.0",
+  "readout": "8",
+  "topk": "16",
+  "topk_frac": "0.012",
+  "workers": "5",
+  "uw_every": "50",
+  "seed": "2026",
+  "limit_train": "0",
+  "limit_val": "0",
+  "pct_start": "0.15",
+  "aux_stage3": "0.0",
+  "device": "cuda",
+  "head_warmup_epochs": "0",
+  "head_warmup_mult": "0.1",
+  "head_init_std": "0.0",
+  "olinguito_ckpt": "None",
+  "olinguito_mode": "concat",
+  "olinguito_zero_init": "False",
+  "olinguito_scale": "1.0",
+  "olinguito_col_lr_mult": "1.0",
+  "olinguito_inject": "adapter",
+  "stop_after": "0",
+  "overfit": "0",
+  "probe": "False",
+  "lr_range": "False",
+  "lr_min": "1e-05",
+  "lr_max": "0.1",
+  "lr_range_steps": "400",
+  "name": "None",
+  "gpu_limit_mib": "30500",
+  "tokens": "/home/babi/projects/rsna-knee-abnormality-2026/cache/lift3d_tokens_dinob_pca128",
+  "out": "models/gerenuk"
+ },
+ "probes": {
+  "eval_path": {
+   "recorded_best": 0.7769814072248876,
+   "reproduced": 0.7769940735742651,
+   "abs_diff": 1.2666349377465913e-05,
+   "max_abs_pred_diff_vs_preds_val": 0.00047770180091860626,
+   "pass": true
+  },
+  "collapse": {
+   "per_label_val_pred_std": {
+    "ACL": 0.22169426083564758,
+    "MCL": 0.08074288815259933,
+    "Medial Meniscus": 0.2436508983373642,
+    "Lateral Meniscus": 0.1603604406118393,
+    "Medial OA": 0.2461332231760025,
+    "Lateral OA": 0.18915849924087524,
+    "PF OA": 0.2490963488817215,
+    "Effusion": 0.20955374836921692,
+    "Synovitis": 0.12167917191982269,
+    "Baker's": 0.18445420265197754,
+    "Contusion": 0.15933749079704285,
+    "Fracture": 0.07497137784957886
+   },
+   "labels_std_below_1e-3": 0
+  },
+  "geometry_shuffle": {
+   "auc_true": 0.7769940735742651,
+   "auc_shuffled": 0.6864426025489575,
+   "delta": -0.09055147102530758,
+   "partners_with_all_slots": "881/881",
+   "max_abs_pred_change": 0.79461669921875
+  },
+  "slot_drop": {
+   "SAG_FLUID_FS": {
+    "auc_without": 0.7771373200823256,
+    "auc_with_same_studies": 0.7769940735742651,
+    "delta": 0.00014324650806052386,
+    "n_studies_with_slot": 818
+   },
+   "COR_FLUID_FS": {
+    "auc_without": 0.7735526424260808,
+    "auc_with_same_studies": 0.7769940735742651,
+    "delta": -0.003441431148184293,
+    "n_studies_with_slot": 857
+   },
+   "AX_FLUID_FS": {
+    "auc_without": 0.7761145608911916,
+    "auc_with_same_studies": 0.7769940735742651,
+    "delta": -0.0008795126830735134,
+    "n_studies_with_slot": 876
+   },
+   "SAG_FLUID_NOFS": {
+    "auc_without": 0.7756467694353265,
+    "auc_with_same_studies": 0.7769940735742651,
+    "delta": -0.0013473041389385765,
+    "n_studies_with_slot": 558
+   },
+   "COR_T1": {
+    "auc_without": 0.7725910521543246,
+    "auc_with_same_studies": 0.7769940735742651,
+    "delta": -0.004403021419940534,
+    "n_studies_with_slot": 580
+   },
+   "SAG_T1": {
+    "auc_without": 0.7758565458163957,
+    "auc_with_same_studies": 0.7769940735742651,
+    "delta": -0.00113752775786935,
+    "n_studies_with_slot": 369
+   }
+  }
+ }
+}

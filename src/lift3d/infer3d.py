@@ -386,8 +386,8 @@ class Lift3DSystem:
                 raise RuntimeError(f"{system}: only_folds={only_folds} selected no members")
         self.members = []
         for m in members:
-            net = build_member(self.pkg / m["file"], m["config"], dev)
-            got = net_fingerprint(net, dev)
+            net = self._build_member(self.pkg / m["file"], m["config"], dev)
+            got = self._net_fingerprint(net, dev, m["config"])
             if abs(got["sum"] - m["fingerprint"]["sum"]) > 1e-2:
                 raise RuntimeError(f"{m['id']}: fingerprint mismatch - recorded {m['fingerprint']['sum']:.4f}, "
                                    f"got {got['sum']:.4f}")
@@ -409,6 +409,15 @@ class Lift3DSystem:
         log(f"{system}: lift3d, {len(self.members)} member(s) + DINOv2-B encoder readied in {time.time() - t0:.0f}s "
             f"(encoder {'fp16' if self.enc.half else 'fp32'}, net {'fp16' if self.half_net else 'fp32'}, "
             f"{self.workers} decode worker(s))")
+
+    @staticmethod
+    def _build_member(ckpt: Path, cfg: dict, dev):
+        """Overridable per family (kouprey: `infer_kouprey.build_member`); markhor/kagu default unchanged."""
+        return build_member(ckpt, cfg, dev)
+
+    @staticmethod
+    def _net_fingerprint(net, dev, cfg: dict) -> dict:
+        return net_fingerprint(net, dev)
 
     @staticmethod
     def _check_config(man: dict) -> None:

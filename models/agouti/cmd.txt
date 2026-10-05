@@ -1,0 +1,1 @@
+scripts/train_lift3d_folds.py --arm kouprey --route --features rawtok --rawtok-dir cache/kouprey_slicetok_raw_s8_triplet --folds 0 --epochs 60 --patience 12 --batch 8 --eval-batch 8 --workers 6 --lr 1.5e-3 --ema 0.999 --out models/agouti

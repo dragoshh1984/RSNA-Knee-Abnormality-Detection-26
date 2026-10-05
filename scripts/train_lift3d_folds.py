@@ -60,6 +60,7 @@ import torch.nn.functional as F  # noqa: E402
 
 from dualstage.data import drop_slots, load_targets, pick_diverse_studies  # noqa: E402
 from lift3d import data3d as D  # noqa: E402
+from lift3d import kouprey as K  # noqa: E402
 from lift3d import manifest as M  # noqa: E402
 from lift3d import net3d as N  # noqa: E402
 from lift3d.run_report import write_report  # noqa: E402
@@ -75,8 +76,36 @@ def log(msg: str) -> None:
 
 def parse() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", required=True, choices=["tamaraw", "quoll"],
-                    help="network family: tamaraw = 3D lift + 3D CNN (anoa/bongo are tamaraw configs), quoll = no geometry")
+    ap.add_argument("--arm", required=True, choices=["tamaraw", "quoll", "kouprey"],
+                    help="network family: tamaraw = 3D lift + 3D CNN (anoa/bongo are tamaraw configs), quoll = no geometry, "
+                         "kouprey = raw-pixel multi-contrast canonical volume + 3D ResNet (NEXT_STEPS_kouprey.md)")
+    ap.add_argument("--grid-n", type=int, default=128, help="kouprey: canonical grid size per axis")
+    ap.add_argument("--voxel-mm", type=float, default=1.0, help="kouprey: voxel size, mm")
+    ap.add_argument("--pool", type=int, default=2, help="kouprey: in-plane average-pool of the 336 px slices before sampling")
+    ap.add_argument("--width", type=int, default=32, help="kouprey: 3D ResNet base width (stages w, 2w, 4w, 8w)")
+    ap.add_argument("--encoder", choices=["resnet", "triad"], default="resnet",
+                    help="kouprey: resnet = KoupreyNet from scratch; triad = Triad PlainConvUNet-MAE pretrained encoder")
+    ap.add_argument("--freeze-stages", type=int, default=-1,
+                    help="kouprey --encoder triad: freeze the stem and the first N body stages (-1 = train all; 0 = stem only). "
+                         "The inflated 12-ch stem conv weight stays trainable so the contrast mixing can still be learnt")
+    ap.add_argument("--triad-ckpt", type=Path, default=PROJECT / "cache" / "external" / "triad" / "Triad-PlainConvUNet-MAE.pth")
+    ap.add_argument("--features", choices=["pixels", "tokens", "slicetok", "rawtok", "fusion"], default="pixels",
+                    help="kouprey --route: fill the ROI crops with raw pixels (default) or frozen DINOv2-B PCA-128 tokens "
+                         "(cache/lift3d_tokens_dinob_pca128, the markhor input)")
+    ap.add_argument("--token-cache", type=Path, default=None,
+                    help="kouprey --features tokens: original-slice token cache (default: kouprey.TOKENS, PCA-128); "
+                         "e.g. cache/lift3d_tokens_dinob_pca64")
+    ap.add_argument("--rawtok-dir", type=Path, default=None,
+                    help="kouprey --features rawtok: no-PCA voxel-slice token cache (scripts/kouprey_slice_tokens_raw.py)")
+    ap.add_argument("--route", action="store_true",
+                    help="kouprey: anatomical-crop routing (8 ROI crops at 64^3, shared encoder, per-finding heads)")
+    ap.add_argument("--roi-scale", type=float, default=1.0,
+                    help="kouprey --features tokens: multiply every ROI side except 'whole' (centres unchanged)")
+    ap.add_argument("--roi-jit-mm", type=float, default=4.0, help="kouprey --route: per-ROI translation jitter (train only)")
+    ap.add_argument("--int-aug", type=float, default=0.0, help="kouprey: per-series gamma/contrast/bias jitter strength (train only)")
+    ap.add_argument("--ema", type=float, default=0.0,
+                    help="weight EMA decay (dualstage.ema.ModelEma, warm-up ramp); 0 = off. Validation, checkpoint "
+                         "selection and best.pt all use the EMA weights when on")
     ap.add_argument("--folds", default="0")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--patience", type=int, default=10)
@@ -262,6 +291,23 @@ def olinguito_cols_throttle(a, net, snap) -> None:
 
 
 def build_net(a):
+    if a.arm == "kouprey" and a.features == "rawtok":
+        return K.TokenRoutedNet(c_tok=int(json.loads((a.rawtok_dir / "meta.json").read_text())["tokens_shape"][-1]))
+    if a.arm == "kouprey" and a.features == "fusion":
+        c = sum(int(json.loads((d / "meta.json").read_text())["shape"][-1]) for d in (K.TOKENS, K.SLICETOK))
+        return K.TokenRoutedNet(c_tok=c)
+    if a.arm == "kouprey" and a.features in ("tokens", "slicetok"):
+        src = (a.token_cache or K.TOKENS) if a.features == "tokens" else K.SLICETOK
+        return K.TokenRoutedNet(c_tok=int(json.loads((src / "meta.json").read_text())["shape"][-1]))
+    if a.arm == "kouprey":
+        base = K.TriadNet(ckpt=a.triad_ckpt) if a.encoder == "triad" else K.KoupreyNet(width=a.width)
+        if a.encoder == "triad" and a.freeze_stages >= 0:
+            frozen = [base.stem[0][0]] + [base.body[i][0] for i in range(a.freeze_stages)]
+            for m in frozen:
+                for p in m.parameters():
+                    p.requires_grad = False
+            base.stem[0][0].convs[0].conv.weight.requires_grad = True       # the inflated 1->12-ch mixing
+        return K.RoutedNet(base) if a.route else base
     c = token_width(a)
     c_raw, d = c, None
     if getattr(a, "olinguito_ckpt", None) is not None:
@@ -302,7 +348,7 @@ def build_net(a):
 
 def make_optimizer(a, net, groups):
     """AdamW param groups: decay / no-decay, and for tamaraw the head (+ `up`) at lr x head_lr_mult."""
-    head_names = {"head", "up"} if a.arm == "tamaraw" else set()
+    head_names = {"head", "up"} if a.arm == "tamaraw" else ({"head"} if a.arm == "kouprey" else set())
     pg = []
     for is_head in (False, True):
         ps = [p for g, lst in groups.items() if (g in head_names) == is_head for p in lst]
@@ -331,9 +377,23 @@ def apply_head_warmup(a, opt, epoch0: int) -> None:
 
 def loader(a, ctx, positions, train: bool, shuffle: bool, coord_partner=None, gen_seed=0):
     jit = D.RigidJitter(rot_deg=8.0 * a.jitter_scale, trans_mm=4.0 * a.jitter_scale, scale=0.05 * a.jitter_scale)
-    ds = D.StudyTokens(ctx.entries, a.tokens, positions, train=train,
-                       need_coords=(a.arm == "tamaraw" or coord_partner is not None), seed=a.seed,
-                       jitter=jit if (train and a.jitter) else None, coord_partner=coord_partner)
+    if a.arm == "kouprey" and a.features == "fusion":
+        ds = K.StudyTokenFusion(ctx.entries, positions, train=train, seed=a.seed,
+                                jitter=jit if (train and a.jitter) else None, coord_partner=coord_partner)
+    elif a.arm == "kouprey" and a.features == "rawtok":
+        ds = K.StudySliceTokensRaw(ctx.entries, positions, train=train, cache=a.rawtok_dir, coord_partner=coord_partner)
+    elif a.arm == "kouprey" and a.features == "slicetok":
+        ds = K.StudySliceTokens(ctx.entries, positions, train=train, coord_partner=coord_partner)
+    elif a.arm == "kouprey" and a.features == "tokens":
+        ds = K.StudyTokenCrops(ctx.entries, positions, train=train, seed=a.seed, tokens_dir=a.token_cache or K.TOKENS,
+                               jitter=jit if (train and a.jitter) else None, coord_partner=coord_partner)
+    elif a.arm == "kouprey":
+        ds = K.StudyPixels(ctx.entries, positions, train=train, seed=a.seed,
+                           jitter=jit if (train and a.jitter) else None, coord_partner=coord_partner)
+    else:
+        ds = D.StudyTokens(ctx.entries, a.tokens, positions, train=train,
+                           need_coords=(a.arm == "tamaraw" or coord_partner is not None), seed=a.seed,
+                           jitter=jit if (train and a.jitter) else None, coord_partner=coord_partner)
     g = torch.Generator().manual_seed(a.seed + gen_seed)
     return torch.utils.data.DataLoader(ds, batch_size=a.batch if train else a.eval_batch, shuffle=shuffle,
                                        num_workers=a.workers, collate_fn=D.collate, worker_init_fn=_worker_init,
@@ -348,6 +408,37 @@ def forward(a, net, items, ctx, dev, train: bool, gen, slot_keep_override=None):
         present = present & slot_keep_override
     keep = drop_slots(present.float(), a.slot_drop, generator=None).bool() if (train and a.slot_drop > 0) else present
     tdrop = a.token_drop if train else 0.0
+    if a.arm == "kouprey":
+        ia = a.int_aug if train else 0.0
+        if a.features in ("tokens", "slicetok", "rawtok", "fusion"):
+            if a.features == "fusion":
+                feat, mask = K.fusion_batch(items, dev, token_drop=tdrop, generator=gen)
+            elif a.features == "rawtok":
+                feat, mask = K.rawtok_batch(items, dev, token_drop=tdrop, generator=gen)
+            elif a.features == "slicetok":
+                feat, mask = K.slicetok_batch(items, dev, token_drop=tdrop, generator=gen)
+            else:
+                feat, mask = K.lift_token_rois(items, dev, token_drop=tdrop, generator=gen,
+                                               roi_jit_mm=a.roi_jit_mm if train else 0.0, roi_scale=a.roi_scale)
+            mask = mask & keep[:, None, :, None, None, None]
+            if dev.type != "cuda":
+                feat = feat.float()
+            with torch.autocast("cuda", dtype=torch.float16):
+                z = net(feat, mask)
+            return z.float(), sel
+        if a.route:
+            x = K.lift_rois(items, dev, a.pool, int_aug=ia, generator=gen, roi_jit_mm=a.roi_jit_mm if train else 0.0)
+            k = keep.to(x.dtype)[:, None, :, None, None, None]       # (B, 1, 6, 1, 1, 1): same drop for every ROI
+            x = x * torch.cat([k, k], dim=2)
+        else:
+            x = K.lift_pixels(items, dev, a.grid_n, a.voxel_mm, a.pool, int_aug=ia, generator=gen)
+            k = keep.to(x.dtype)[:, :, None, None, None]             # slot drop: zero intensity AND coverage
+            x = x * torch.cat([k, k], dim=1)
+        if dev.type != "cuda":
+            x = x.float()
+        with torch.autocast("cuda", dtype=torch.float16):
+            z = net(x)
+        return z.float(), sel
     if a.arm == "tamaraw":
         proj = load_olinguito(a, dev)
         lift_items = items
@@ -588,6 +679,10 @@ def run_fold(a, ctx, fold, dev):
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[g["lr"] for g in opt.param_groups],
                                                 total_steps=a.epochs * spe, pct_start=a.pct_start)
     scaler = torch.amp.GradScaler("cuda", enabled=dev.type == "cuda")
+    ema = None
+    if a.ema > 0:
+        from dualstage.ema import ModelEma
+        ema = ModelEma(net, decay=a.ema)
     apply_head_warmup(a, opt, 0)                     # step 1 uses the constructor's lr: scale it too
     gen = torch.Generator(device=dev).manual_seed(a.seed + fold)
     train_aug = not a.overfit
@@ -654,6 +749,8 @@ def run_fold(a, ctx, fold, dev):
             scaler.step(opt)
             olinguito_cols_throttle(a, net, snap)
             scaler.update()
+            if ema is not None:
+                ema.update(net)
             sched.step()
             apply_head_warmup(a, opt, ep if step % spe else ep + 1)   # lr for the NEXT step's epoch
             loss_v = float(loss.detach())
@@ -676,7 +773,8 @@ def run_fold(a, ctx, fold, dev):
             with steps_p.open("a") as fh:
                 fh.write("".join(json.dumps(x) + "\n" for x in rows))
         t_train = time.time() - t_ep
-        pv, bad = predict(a, net, ctx, va, dev)
+        eval_net = ema.module if ema is not None else net
+        pv, bad = predict(a, eval_net, ctx, va, dev)
         d = macro_auc(yv, pv)
         vloss = float(weighted_bce(torch.logit(torch.from_numpy(pv).clamp(1e-6, 1 - 1e-6)),
                                    torch.from_numpy(ctx.Y[va]).float(), torch.from_numpy(ctx.W[va]).float()))
@@ -718,7 +816,7 @@ def run_fold(a, ctx, fold, dev):
             + (f" SKIPPED {skipped}" if skipped else ""))
         if d > best:
             best, best_ep = d, ep + 1
-            torch.save({"net": net.state_dict(), "arm": a.arm, "fold": fold, "epoch": best_ep, "holdout": best,
+            torch.save({"net": eval_net.state_dict(), "arm": a.arm, "fold": fold, "epoch": best_ep, "holdout": best,
                         "config": {k: str(v) for k, v in vars(a).items()}}, fdir / "best.pt")
             preds_frame(ctx, va, fold, pv).to_csv(fdir / "preds_val.csv", index=False)
         write_report(a.out, title=a.out.name)
@@ -805,7 +903,11 @@ def main() -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "cmd.txt").write_text(" ".join(sys.argv) + "\n")
     dev = torch.device(a.device)
-    if not np.load(a.tokens / "done.npy").all():
+    if a.arm == "kouprey":
+        need = {"slicetok": K.SLICETOK, "rawtok": a.rawtok_dir, "fusion": K.SLICETOK}.get(a.features, K.SLICES)
+        if not np.load(need / "done.npy").all():
+            raise SystemExit(f"{need} incomplete")
+    elif not np.load(a.tokens / "done.npy").all():
         raise SystemExit(f"{a.tokens} incomplete")
     ctx = Ctx(a)
     folds = [int(x) for x in a.folds.split(",")]
@@ -824,19 +926,20 @@ def main() -> None:
         pd.concat(parts).to_csv(a.out / "oof.csv", index=False)
         json.dump({"per_fold": summaries}, open(a.out / "folds_progress.json", "w"), indent=1)
     vals = [s["best_holdout"] for s in summaries]
-    pca = json.loads((a.tokens / "pca_fit.json").read_text()) if (a.tokens / "pca_fit.json").is_file() else {}
-    tw = token_width(a)
+    kou = a.arm == "kouprey"
+    pca = {} if kou else (json.loads((a.tokens / "pca_fit.json").read_text()) if (a.tokens / "pca_fit.json").is_file() else {})
+    tw = None if kou else token_width(a)
     json.dump({"cv_mean": float(np.mean(vals)), "cv_sd": float(np.std(vals)),
                "per_fold": {f"fold{s['fold']}": s["best_holdout"] for s in summaries},
                "per_fold_detail": summaries, "epochs": a.epochs, "img": 336, "slices": "all",
                "seed": a.seed, "wall_time_s": round(time.time() - t0),
-               "variant": {"design": "lift3d", "arm": a.out.name, "family": a.arm, "token_cache": os.path.relpath(a.tokens.resolve(), PROJECT),
-                           "encoder": "vit_base_patch14_dinov2.lvd142m frozen",
-                           "pca": f"PCA-{tw} (explained {pca.get('explained_' + str(tw))})",
-                           "grid": "32^3 @ 4.5 mm" if a.arm == "tamaraw" else "none", "batch": a.batch, "lr": a.lr,
+               "variant": {"design": "lift3d", "arm": a.out.name, "family": a.arm, "token_cache": ("cache/lift3d_slices_336 (raw pixels)" if kou else os.path.relpath(a.tokens.resolve(), PROJECT)),
+                           "encoder": (f"3D ResNet width {a.width}, from scratch" if kou else "vit_base_patch14_dinov2.lvd142m frozen"),
+                           "pca": (None if kou else f"PCA-{tw} (explained {pca.get('explained_' + str(tw))})"),
+                           "grid": (f"{a.grid_n}^3 @ {a.voxel_mm} mm, pool {a.pool}" if kou else "32^3 @ 4.5 mm" if a.arm == "tamaraw" else "none"), "batch": a.batch, "lr": a.lr,
                            "head_lr_mult": a.head_lr_mult, "wd": a.wd, "slot_drop": a.slot_drop, "token_drop": a.token_drop,
-                           "jitter": bool(a.jitter and a.arm == "tamaraw"), "jitter_scale": a.jitter_scale,
-                           "readout": f"top-{a.topk} of {a.readout}^3" if a.arm == "tamaraw" else f"top-{a.topk_frac} per series -> max",
+                           "jitter": bool(a.jitter and a.arm in ("tamaraw", "kouprey")), "jitter_scale": a.jitter_scale,
+                           "readout": ("GAP||GMP -> MLP" if kou else f"top-{a.topk} of {a.readout}^3" if a.arm == "tamaraw" else f"top-{a.topk_frac} per series -> max"),
                            "patience": a.patience, "labels": ctx.label_src, "overfit": a.overfit,
                            "mixed_position_rule": "ref-slot centre; slots >100 mm away absent"}},
               open(a.out / "scores_folds.json", "w"), indent=1)

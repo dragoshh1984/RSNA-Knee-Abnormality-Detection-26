@@ -1,0 +1,836 @@
+{
+ "arm": "kouprey",
+ "run": "dibatag",
+ "fold": 0,
+ "params": 10713516,
+ "n_train": 3526,
+ "n_val": 881,
+ "init_loss": 0.5139036178588867,
+ "init_loss_expected": 0.5139036178588867,
+ "init_loss_expected_note": "weighted BCE at p=0.5 on the same batch",
+ "init_mean_prob": 0.5,
+ "loss_weight_audit": {
+  "mean_w": 0.776547372341156,
+  "gold_studies": 47,
+  "gold_share_of_total_weight": 0.051495447754859924
+ },
+ "clip": 5.0,
+ "arch": [
+  {
+   "name": "stem",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 10400
+  },
+  {
+   "name": "body.0.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "body.0.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.0.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 27680
+  },
+  {
+   "name": "body.0.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "body.0.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.0.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 27680
+  },
+  {
+   "name": "body.1.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "body.1.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.1.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 27680
+  },
+  {
+   "name": "body.1.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "body.1.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.1.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 27680
+  },
+  {
+   "name": "body.2.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 64
+  },
+  {
+   "name": "body.2.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    32,
+    64,
+    64,
+    64
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.2.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 55360
+  },
+  {
+   "name": "body.3.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.3.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.3.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 110656
+  },
+  {
+   "name": "body.3.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.3.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.3.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 110656
+  },
+  {
+   "name": "body.4.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.4.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.4.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 110656
+  },
+  {
+   "name": "body.4.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.4.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.4.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 110656
+  },
+  {
+   "name": "body.5.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 128
+  },
+  {
+   "name": "body.5.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    64,
+    32,
+    32,
+    32
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.5.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 221312
+  },
+  {
+   "name": "body.6.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.6.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.6.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 442496
+  },
+  {
+   "name": "body.6.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.6.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.6.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 442496
+  },
+  {
+   "name": "body.7.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.7.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.7.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 442496
+  },
+  {
+   "name": "body.7.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.7.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.7.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 442496
+  },
+  {
+   "name": "body.8.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 256
+  },
+  {
+   "name": "body.8.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    128,
+    16,
+    16,
+    16
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.8.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 884992
+  },
+  {
+   "name": "body.9.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.9.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.9.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 1769728
+  },
+  {
+   "name": "body.9.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.9.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.9.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 1769728
+  },
+  {
+   "name": "body.10.body.0",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.10.body.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.10.body.2",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 1769728
+  },
+  {
+   "name": "body.10.body.3",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.10.body.4",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "body.10.body.5",
+   "type": "Conv3d",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 1769728
+  },
+  {
+   "name": "body.11",
+   "type": "GroupNorm",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 512
+  },
+  {
+   "name": "body.12",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256,
+    8,
+    8,
+    8
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "head.0",
+   "type": "Linear",
+   "out_shape": [
+    2,
+    256
+   ],
+   "n_params": 131328
+  },
+  {
+   "name": "head.1",
+   "type": "GELU",
+   "out_shape": [
+    2,
+    256
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "head.2",
+   "type": "Dropout",
+   "out_shape": [
+    2,
+    256
+   ],
+   "n_params": 0
+  },
+  {
+   "name": "head.3",
+   "type": "Linear",
+   "out_shape": [
+    2,
+    12
+   ],
+   "n_params": 3084
+  }
+ ],
+ "groups": {
+  "stem": 10400,
+  "body": 10568704,
+  "head": 134412
+ },
+ "label_src": "read_labels(); 58/4407 studies fully annotated (gold)",
+ "olinguito_rms": null,
+ "config": {
+  "arm": "kouprey",
+  "grid_n": "128",
+  "voxel_mm": "1.0",
+  "pool": "2",
+  "width": "32",
+  "int_aug": "0.3",
+  "ema": "0.999",
+  "folds": "0",
+  "epochs": "60",
+  "patience": "12",
+  "batch": "8",
+  "eval_batch": "8",
+  "lr": "0.001",
+  "head_lr_mult": "1.0",
+  "wd": "0.02",
+  "clip": "5.0",
+  "slot_drop": "0.15",
+  "token_drop": "0.1",
+  "jitter": "1",
+  "jitter_scale": "2.0",
+  "readout": "8",
+  "topk": "16",
+  "topk_frac": "0.012",
+  "workers": "5",
+  "uw_every": "50",
+  "seed": "2026",
+  "limit_train": "0",
+  "limit_val": "0",
+  "pct_start": "0.15",
+  "aux_stage3": "0.0",
+  "device": "cuda",
+  "head_warmup_epochs": "0",
+  "head_warmup_mult": "0.1",
+  "head_init_std": "0.0",
+  "olinguito_ckpt": "None",
+  "olinguito_mode": "concat",
+  "olinguito_zero_init": "False",
+  "olinguito_scale": "1.0",
+  "olinguito_col_lr_mult": "1.0",
+  "olinguito_inject": "adapter",
+  "stop_after": "0",
+  "overfit": "0",
+  "probe": "False",
+  "lr_range": "False",
+  "lr_min": "1e-05",
+  "lr_max": "0.1",
+  "lr_range_steps": "400",
+  "name": "None",
+  "gpu_limit_mib": "30500",
+  "tokens": "/home/babi/projects/rsna-knee-abnormality-2026/cache/lift3d_tokens_dinob_pca128",
+  "out": "models/dibatag"
+ }
+}
