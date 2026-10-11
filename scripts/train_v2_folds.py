@@ -21,6 +21,9 @@ os.environ.setdefault("RSNA_KNEE_MAX_THREADS", "4")
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).parent))          # lq_common, for the resume backfill
 import thread_guard  # noqa: F401
+# Allocator layout only (numerics unchanged), set before torch touches CUDA. dama (CoAtNet-2 @384) OOM'd in backward
+# with 8.25 GiB reserved-but-unallocated, i.e. fragmentation; an explicit env setting still wins.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import monitor_hook  # noqa: F401
 
@@ -361,7 +364,23 @@ def cutmix_bag(imgs, y, w, present, p: float, rng):
     return out, lam * y + (1.0 - lam) * y[idx], lam * w + (1.0 - lam) * w[idx]
 
 
-def mirror_bag(imgs, y, w, p_mirror: float, rng):
+def mirror_imgs(imgs: torch.Tensor) -> torch.Tensor:
+    """Every study of a (B, S, K, 3, H, W) bag mirrored to the opposite knee (new tensor; labels untouched).
+
+    The anatomical mirror of the 0.949 public notebook (discussion 746792, `_mirror_tri`): coronal/axial flip the
+    width, sagittal reverses the slice ordering (triplet order AND the 3 channels). Pixels only -- refused for the
+    geometry (xview) arms, whose per-token coordinates would no longer match."""
+    imgs = imgs.clone()
+    if _MIRROR_FLIPW:
+        f = list(_MIRROR_FLIPW)
+        imgs[:, f] = torch.flip(imgs[:, f], dims=[-1])
+    if _MIRROR_REVZ:
+        r = list(_MIRROR_REVZ)
+        imgs[:, r] = torch.flip(imgs[:, r], dims=[2, 3])
+    return imgs
+
+
+def mirror_bag(imgs, y, w, p_mirror: float, rng, swap: bool = True):
     """Mirror a random subset of the batch to the opposite knee, swapping the side labels.
 
     The cache normalises every study onto a left-knee convention, which means medial is
@@ -377,6 +396,10 @@ def mirror_bag(imgs, y, w, p_mirror: float, rng):
     while still being the same structure — which is the situation an un-normalised right knee
     presents, and reading them then requires the anatomy rather than the position. That is
     the intended lesson and also the main risk of this arm.
+
+    ``swap=False`` (`uakari`, 2026-10-10): keep EVERY label. A mirrored left knee is a real right knee whose medial
+    meniscus is still medial, so the swap above ties the label to the image side and leaves the positional shortcut
+    intact; the 0.949 notebook's mirror swaps nothing.
     """
     if p_mirror <= 0:
         return imgs, y, w
@@ -395,6 +418,8 @@ def mirror_bag(imgs, y, w, p_mirror: float, rng):
         # each triplet (dim c). Reversing only one of the two would scramble depth rather
         # than mirror it.
         imgs[idx[:, None], r] = torch.flip(imgs[idx[:, None], r], dims=[2, 3])
+    if not swap:
+        return imgs, y, w
     y, w = y.clone(), w.clone()
     for a, b in _SIDE_PAIRS:
         y[idx, a], y[idx, b] = y[idx, b].clone(), y[idx, a].clone()
@@ -418,8 +443,40 @@ def subset_mask(m: torch.Tensor, keep_p: float) -> torch.Tensor:
     return keep
 
 
+MONO_SLICE = False   # --mono-slice: set once in main()
+
+
+def mono_slice(imgs: torch.Tensor) -> torch.Tensor:
+    """--mono-slice (user, 2026-10-05): the 3 channels carry the CENTRE slice k three times instead of the (k-1, k,
+    k+1) triplet, the paper-style single-slice input. ``imgs`` (B, S, K, 3, H, W); identity when the flag is off.
+    The triplet centres (and so all per-token geometry) are unchanged: only the neighbour channels are replaced."""
+    if not MONO_SLICE:
+        return imgs
+    return imgs[:, :, :, 1:2].expand(-1, -1, -1, 3, -1, -1).contiguous()
+
+
+SERIES = None       # --series-set: dualstage.series_data.SeriesStudyTables, set once in main(); None = slot cache
+
+
+def batch_arrays(C, ND, META, M, sel, train: bool):
+    """-> (C_, ND_, sel_, m (B,S), meta (B,S,F), tags (B,S,2) | None, cols (B,S) | None) for one batch.
+
+    Slot cache (no --series-set): exactly the arrays the loop always used (C, ND, sel, M[sel], META[sel]). Series
+    cache: the per-batch view from `SeriesStudyTables.batch` (slots mode: same shapes and RNG use as the slot path;
+    all mode: training cap drawn from `_RNG`, S trimmed to the batch's largest series count)."""
+    if SERIES is None:
+        return C, ND, sel, M[sel], META[sel], None, None
+    sb = SERIES.batch(sel, train, _RNG if train else None)
+    return sb.view, sb.nd, sb.sel_local, sb.m, sb.meta, sb.tags, sb.cols
+
+
+def tag_kwargs(tg, dev) -> dict:
+    """forward() kwargs for the every-series model; {} on the slot paths so their calls are unchanged."""
+    return {} if tg is None else {"tags": torch.from_numpy(tg).to(dev)}
+
+
 @torch.no_grad()
-def predict(model, C, ND, META, M, idx, dev, batch, k_eval, xaux=None):
+def predict(model, C, ND, META, M, idx, dev, batch, k_eval, xaux=None, mirror_tta: bool = False):
     """Every available triplet at eval; training subsamples. fp32 — autocast eval produced
     ~6% non-finite logits on this data.
 
@@ -430,19 +487,44 @@ def predict(model, C, ND, META, M, idx, dev, batch, k_eval, xaux=None):
     model.eval()
     out = []
     geo_on = xaux is not None and xaux.cfg.in_model
-    for b in range(0, len(idx), batch):
-        sel = idx[b:b + batch]
-        cen = np.full((len(sel), M.shape[1], k_eval), -1, np.int64) if geo_on else None
-        imgs = torch.from_numpy(load_triplets(C, ND, sel, k_eval, False, _RNG, centres_out=cen)).to(dev)
-        m = torch.from_numpy(M[sel]).to(dev).bool()
-        mt = torch.from_numpy(META[sel]).to(dev)
+    if mirror_tta and xaux is not None:
+        raise SystemExit("mirror TTA moves pixels only; refused for xview arms (token geometry would not follow)")
+    def _one(sel):
+        Cb, NDb, selb, Mb, METAb, TGb, colsb = batch_arrays(C, ND, META, M, sel, train=False)
+        cen = np.full((len(sel), Mb.shape[1], k_eval), -1, np.int64) if geo_on else None
+        imgs = mono_slice(torch.from_numpy(load_triplets(Cb, NDb, selb, k_eval, False, _RNG, centres_out=cen)).to(dev))
+        m = torch.from_numpy(Mb).to(dev).bool()
+        mt = torch.from_numpy(METAb).to(dev)
+        kw = tag_kwargs(TGb, dev)
         with torch.autocast("cuda", enabled=False):
             if geo_on:
-                geo = xaux.prepare(sel, cen, None, M[sel] > 0.5, k_eval, train=False)["model"]
-                z = model(imgs, m, mt, xgeo=geo)
+                geo = xaux.prepare(sel, cen, None, Mb > 0.5, k_eval, train=False,
+                                   **({"cols": colsb} if colsb is not None else {}))["model"]
+                z = model(imgs, m, mt, xgeo=geo, **kw)
             else:
-                z = model(imgs, m, mt)
-        out.append(torch.sigmoid(z.float()).cpu().numpy())
+                z = model(imgs, m, mt, **kw)
+            p = torch.sigmoid(z.float())
+            if mirror_tta:
+                # Equal mean of the plain and the anatomically mirrored view, labels unswapped (746792).
+                p = 0.5 * (p + torch.sigmoid(model(mirror_imgs(imgs), m, mt, **kw).float()))
+        return p.cpu().numpy()
+
+    def _split_on_oom(sel):
+        # Eval is fp32 over every triplet and each study is scored independently, so halving a batch that does not fit
+        # changes nothing but memory (CoAtNet-2 @384, dama, OOMs at 4 studies). A single study that still OOMs re-raises.
+        try:
+            return _one(sel)
+        except torch.OutOfMemoryError:
+            if len(sel) == 1:
+                raise
+            oom = True          # retry OUTSIDE the handler: the live exception pins the failed batch's tensors
+        if oom:
+            torch.cuda.empty_cache()
+            h = len(sel) // 2
+            return np.concatenate([_split_on_oom(sel[:h]), _split_on_oom(sel[h:])])
+
+    for b in range(0, len(idx), batch):
+        out.append(_split_on_oom(idx[b:b + batch]))
     model.train(was)
     p = np.concatenate(out) if out else np.zeros((0, len(TARGETS)), np.float32)
     n_bad = int((~np.isfinite(p)).sum())
@@ -478,6 +560,14 @@ def save_fold_artifacts(args, fold, uids, va, state, pv, yv, best, best_ep):
                 # (kiang/jerboa/hellbender) change which modules exist; `infer_v2.build_member` does NOT read this
                 # yet, so those checkpoints are trainer-evaluated only until deploy geometry is wired.
                 **({"xview": args.xview_cfg.to_dict()} if getattr(args, "xview_cfg", None) is not None else {}),
+                # every-series data path / grouped adapters (keys absent otherwise, so a default best.pt is unchanged)
+                **({"series_set": args.series_set, "series_cap": int(args.series_cap),
+                    "series_cache": str(args.cache)} if args.series_set else {}),
+                **({"factor_lora": {"r": int(args.factor_lora_r), "alpha": float(args.factor_lora_alpha),
+                                    "targets": args.factor_lora_targets, "unfreeze_last": int(args.unfreeze_last)}}
+                   if args.factor_lora_r > 0 else {}),
+                # encoder input resize (key absent at the default 0, so a default best.pt is unchanged)
+                **({"encoder_img": int(args.encoder_img)} if args.encoder_img else {}),
                 "holdout": best, "best_epoch": best_ep}, fdir / "best.pt")
     if "xv_lq.anchor_mm" in state:
         # learned anchors of the query arm, readable without loading the model (row anchor / compartment)
@@ -601,7 +691,7 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             f"This is a plumbing check and must never be reported as a score. ***")
 
     torch.manual_seed(args.seed)
-    model = StudyNetV2(backbone=args.backbone, use_meta=bool(args.meta),
+    model = StudyNetV2(backbone=args.backbone, use_meta=bool(args.meta), encoder_img=int(args.encoder_img),
                        n_meta=META.shape[-1], pos_k=args.pos_k, slot_attn=args.slot_attn, label_q=args.label_q, flat_pool=bool(args.flat_pool), series_moments=bool(args.series_moments), series_pool=args.series_pool,
                        text_dim=(TEXT.shape[1] if TEXT is not None else None),
                        spatial_pool=args.spatial_pool, multi_cls=bool(args.multi_cls),
@@ -622,7 +712,8 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                        dpt_consist=bool(args.dpt_consist),
                        cls_off=bool(args.cls_off), backbone2=args.backbone2,
                        fusion=args.fusion, fusion_aux=args.fusion_aux,
-                       fusion_drop=args.fusion_drop, **xview_model_kwargs(args)).to(dev)
+                       fusion_drop=args.fusion_drop, **xview_model_kwargs(args),
+                       **({"series_tags": True} if args.series_set == "all" else {})).to(dev)
     if args.fusion:
         if int(getattr(args, "lora_r", 0) or 0) > 0:
             raise SystemExit("--fusion with LoRA is not wired: adapters would only wrap encoder 1 "
@@ -661,6 +752,25 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         fr, trn = model.unfreeze_last(args.unfreeze_last)
         log(f"  encoder: last {args.unfreeze_last} blocks trainable ({trn / 1e6:.2f}M), "
             f"frozen {fr / 1e6:.2f}M")
+    if args.grad_ckpt and lora_r <= 0:
+        # Was honoured only on the LoRA path above and silently ignored otherwise (found 2026-10-06 wiring dama,
+        # CoAtNet-2 @384 full fine-tune, which needs it to fit the card).
+        model.set_grad_ckpt(True)
+        log("  encoder: activation checkpointing ON (--grad-ckpt)")
+    if args.factor_lora_r > 0:
+        if lora_r > 0 or args.unfreeze_last <= 0:
+            raise SystemExit("--factor-lora-r sits on top of --unfreeze-last (zorse's partial fine-tune), not LoRA")
+        # every-series mode (tapeti): tags come per series from the cache; otherwise they are derived from the slot
+        slot_names = (None if args.series_set == "all"
+                      else json.loads((args.cache / "meta.json").read_text())["slots"])
+        n_wr, n_ad = model.apply_factor_lora_adapters(
+            args.unfreeze_last, args.factor_lora_r, args.factor_lora_alpha, slot_names,
+            targets=tuple(x for x in args.factor_lora_targets.split(",") if x))
+        tag_src = ("per-series tags from the series cache (series_tags_v1)" if slot_names is None else
+                   f"slot tags (plane, contrast) {dict(zip(slot_names, model._flora_slot_tags.tolist()))}")
+        log(f"  SERIES ADAPTERS: factor-LoRA r={args.factor_lora_r} a={args.factor_lora_alpha:g} on {n_wr} layers of "
+            f"the last {args.unfreeze_last} blocks, {n_ad / 1e6:.3f}M params; {tag_src}; lr A {args.factor_lora_lr:g}, "
+            f"B x{args.factor_lora_lr_ratio:g}")
 
     init_from = args.init_from
     if init_from is not None and "{fold}" in str(init_from):
@@ -710,6 +820,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             log(f"  hellbender: {len(anchors)} anchors, stride {xcfg.hb_stride}, "
                 f"min coverage frac {XGEO.stats.get('hb_anchor_min_cover_frac')}")
         if xcfg.needs_anchor:
+            if args.factor_lora_r > 0:
+                raise SystemExit("factor-LoRA with an xview anchor term is not wired: the frozen tail would "
+                                 "deep-copy the adapters without their tags")
             model._xv_pre_block = first
         xaux = xview.XviewAux(xcfg, model, XGEO, dev, len(TARGETS), first)
         n_in = sum(q.numel() for n_, q in model.named_parameters() if n_.startswith("xv_"))
@@ -722,6 +835,8 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         args.lr_encoder, args.lr_new,
         lora_lr_ratio=(args.lora_lr_ratio if lora_r > 0 else 0.0),
         encoder_weight_decay=(args.lora_wd if lora_r > 0 else None),
+        **({"flora_lr": args.factor_lora_lr, "flora_lr_ratio": args.factor_lora_lr_ratio}
+           if args.factor_lora_r > 0 else {}),
         **({"lr_xview": xcfg.lr} if xcfg is not None else {}))
     if xaux is not None:
         groups += xaux.param_groups(args.lr_new, dcfg.WEIGHT_DECAY)
@@ -766,7 +881,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         f"group lrs {[round(g['lr'], 8) for g in opt.param_groups]}")
     scaler = torch.amp.GradScaler("cuda", enabled=dev.type == "cuda")
     if xaux is not None:
-        xv_blk_params = [p for blk in model.encoder.blocks[first:] for p in blk.parameters() if p.requires_grad]
+        # gradient-norm diagnostic over the trainable encoder; a cnn: encoder (dama) has no block list, so it counts whole
+        enc_parts = model.encoder.blocks[first:] if hasattr(model.encoder, "blocks") else [model.encoder]
+        xv_blk_params = [p for blk in enc_parts for p in blk.parameters() if p.requires_grad]
         xv_new_params = [p for n_, p in model.named_parameters() if n_.startswith("xv_") and p.requires_grad]
         xv_step = 0
         _hard = set(json.loads((PROJECT / "cache" / "hard_cohort_ids.json").read_text())["ids"])
@@ -869,6 +986,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         # path outside this file can differ from it silently -- the deploy/verify pair exists for
         # exactly that reason -- so anything comparing checkpoints is scored here instead.
         from lq_common import load_state_backfilled
+        if args.eval_limit > 0:
+            va, yv = va[:args.eval_limit], yv[:args.eval_limit]
+            log(f"  EVAL-LIMIT: first {len(va)} holdout studies only (a parity check, not a fold score)")
         st = torch.load(args.eval_ckpt, map_location="cpu", weights_only=False)
         sd = st.get("model", st.get("state_dict", st))
         if args.soup_encoder:
@@ -898,7 +1018,10 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 raise SystemExit("--eval-rotate needs an xview arm; this run has no geometry")
             xaux.eval_rotate_deg = float(args.eval_rotate)
             log(f"  EVAL ROTATION: {args.eval_rotate:+.1f} deg about the superior-inferior axis")
-        pv, _ = predict(model, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+        pv, _ = predict(model, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux,
+                        mirror_tta=bool(args.eval_mirror))
+        if args.eval_mirror:
+            log("  EVAL MIRROR TTA: plain + anatomical mirror, probability mean, labels unswapped")
         d = macro_auc(yv, pv)
         tag = args.eval_tag or Path(args.eval_ckpt).parent.parent.name
         log(f"  EVAL-ONLY [{tag}] fold {fold}: macro AUC {d:.4f} on {len(va)} studies")
@@ -925,17 +1048,20 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         tot, nstep, skipped = 0.0, 0, 0
         for b in range(0, len(perm) - args.batch + 1, args.batch):
             sel = np.sort(perm[b:b + args.batch])
+            # --series-set all: the training cap (<= --series-cap series per study) is drawn here, from `_RNG`
+            Cb, NDb, selb, Mb, METAb, TGb, colsb = batch_arrays(C, ND, META, M, sel, train=True)
+            kw = tag_kwargs(TGb, dev)
             # xview: record the triplet centres (no extra `_RNG` draw) and the generator state before the affine
             # augment, so every token can be placed in patient mm (`xview.replay_affine_theta`, fork_rng).
-            cen = np.full((len(sel), M.shape[1], args.k_train), -1, np.int64) if xaux is not None else None
+            cen = np.full((len(sel), Mb.shape[1], args.k_train), -1, np.int64) if xaux is not None else None
             # Scheduled slice augmentation (user idea 2026-10-04): from --slice-aug-from-epoch on, the triplet centres
             # are jittered by up to --slice-jitter slices instead of 1, so the per-study slice set (and, for the
             # ROI-grid head, the voxel coverage) changes more from epoch to epoch. Centres are still recorded in `cen`,
             # so per-token geometry stays exact. Evaluation is untouched (fixed k_eval spread).
             jit = (args.slice_jitter if args.slice_aug_from_epoch > 0 and ep + 1 >= args.slice_aug_from_epoch
                    else 1.0)
-            imgs = torch.from_numpy(
-                load_triplets(C, ND, sel, args.k_train, True, _RNG, max_jit=jit, centres_out=cen)).to(dev)
+            imgs = mono_slice(torch.from_numpy(
+                load_triplets(Cb, NDb, selb, args.k_train, True, _RNG, max_jit=jit, centres_out=cen)).to(dev))
             sh = imgs.shape
             rng_pre_aug = xview.rng_snapshot(dev) if xaux is not None else None
             imgs = affine_augment(imgs.reshape(-1, *sh[-3:])).reshape(sh)
@@ -945,12 +1071,12 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 imgs = paper_intensity_bag(imgs)
             if args.elastic_p > 0:
                 imgs = elastic_bag(imgs, args.elastic_p, args.elastic_alpha)
-            m = drop_slots(torch.from_numpy(M[sel]).to(dev), dcfg.SLOT_DROP_P).bool()
-            mt = torch.from_numpy(META[sel]).to(dev)
+            m = drop_slots(torch.from_numpy(Mb).to(dev), dcfg.SLOT_DROP_P).bool()
+            mt = torch.from_numpy(METAb).to(dev)
             y = torch.from_numpy(Yfit[sel]).to(dev)
             w = torch.from_numpy(Wfit[sel]).to(dev)
             if args.mirror_p > 0:
-                imgs, y, w = mirror_bag(imgs, y, w, args.mirror_p, _RNG)
+                imgs, y, w = mirror_bag(imgs, y, w, args.mirror_p, _RNG, swap=bool(args.mirror_swap))
             if args.cutmix_p > 0:
                 imgs, y, w = cutmix_bag(imgs, y, w, m, args.cutmix_p, _RNG)
             if args.mixup_alpha > 0:
@@ -959,16 +1085,17 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             if xaux is not None:
                 # After slot dropout: the geometry follows the present mask the model actually receives.
                 theta = xview.replay_affine_theta(rng_pre_aug, sh[0] * sh[1] * sh[2], dev, _augmod)
-                prep = xaux.prepare(sel, cen, theta.cpu().double().numpy(), m.cpu().numpy(), args.k_train, train=True)
+                prep = xaux.prepare(sel, cen, theta.cpu().double().numpy(), m.cpu().numpy(), args.k_train, train=True,
+                                    **({"cols": colsb} if colsb is not None else {}))
             need_aux = TEXT is not None or model.has_dense_aux or model.fusion_aux > 0
             with torch.autocast("cuda", enabled=dev.type == "cuda"):
                 if xaux is not None:
                     z, ax = model(imgs, m, mt, return_aux=True, xgeo=prep["model"],
-                                  return_tokens=xcfg.needs_tokens or xcfg.tamandua_on)
+                                  return_tokens=xcfg.needs_tokens or xcfg.tamandua_on, **kw)
                 elif need_aux:
-                    z, ax = model(imgs, m, mt, return_aux=True)
+                    z, ax = model(imgs, m, mt, return_aux=True, **kw)
                 else:
-                    z, ax = model(imgs, m, mt), {}
+                    z, ax = model(imgs, m, mt, **kw), {}
                 terms: dict[str, tuple[torch.Tensor, float]] = {}
                 if TEXT is not None:
                     # Cosine against the LANGUAGE-RESIDUALISED report embedding. The raw
@@ -1078,20 +1205,20 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                     with (args.out / f"fold{fold}_steps.jsonl").open("a") as fh:
                         fh.write(json.dumps(srow) + "\n")
 
-        pv, nb_v = predict(model, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+        pv, nb_v = predict(model, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux)
         d = macro_auc(yv, pv)
         d_live, pv_live, ema_sel = d, pv, False
         if ema is not None:
             # The EMA is SCORED, never assumed: a run that picks the EMA and a run where the EMA is worse look
             # identical in the aggregate unless both numbers are on the record.
-            pv_e, nb_e = predict(ema.module, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+            pv_e, nb_e = predict(ema.module, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux)
             d_e = macro_auc(yv, pv_e)
             nb_v += nb_e
             if d_e > d:
                 d, pv, ema_sel = d_e, pv_e, True
         fusion_row = model.fusion_report()           # gate means over the HOLDOUT pass only
         pt, nb_t = predict(model, C, ND, META, M, tr[:args.train_metric_n], dev,
-                           args.batch, args.k_eval, xaux=xaux)
+                           args.eval_batch or args.batch, args.k_eval, xaux=xaux)
         model.fusion_report()                        # discard the train-subset pass
         t_auc = macro_auc(ytr[:args.train_metric_n], pt)
         row = {"epoch": ep + 1, "loss": tot / max(nstep, 1), "holdout": d, "train": t_auc,
@@ -1105,6 +1232,15 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         # every epoch is what distinguishes the two afterwards.
         row.update(gate_report(model))
         row.update(fusion_row)
+        if model._flora_by_block:
+            # adapter diagnostics: RMS of each group's B over every wrapped layer (0 = that group never moved)
+            with torch.no_grad():
+                mods = [m for ms in model._flora_by_block.values() for m in ms]
+                for gi, gn in enumerate(("sag", "cor", "ax")):
+                    row[f"flora_B_plane_{gn}"] = float(torch.stack([m.flora_Bp[gi].pow(2).mean() for m in mods]).mean().sqrt())
+                for gi, gn in enumerate(("fs_fluid", "t1", "nonfs_fluid")):
+                    row[f"flora_B_contrast_{gn}"] = float(torch.stack([m.flora_Bc[gi].pow(2).mean() for m in mods]).mean().sqrt())
+                row["flora_A_rms"] = float(torch.stack([m.flora_A.pow(2).mean() for m in mods]).mean().sqrt())
         if xaux is not None:
             # frozen hard cohort per epoch + the xview diagnostics (aux loss scales vs BCE, grad norm into
             # blocks 6-11, neighbour attention mass, residual scale, anchor coverage, geometry ms)
@@ -1215,7 +1351,7 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         # `xaux=` is not optional here: an in-network xview arm (the query rows) needs per-token geometry, and
         # without it this call raises "needs xgeo". It was never hit before 2026-09-18 because --full-data was
         # refused for every xview arm; narrowing that guard to the query rows exposed it.
-        pv, _ = predict(model, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+        pv, _ = predict(model, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux)
         best, best_ep, best_pv = macro_auc(yv, pv), swa_last, pv
         best_state = {k: v.detach().cpu().clone() for k, v in avg.items()}
         log(f"  FULL-DATA: averaged {swa_n} epoch(s) ({args.swa_start}-{swa_last}); IN-SAMPLE fold-{fold} AUC "
@@ -1231,7 +1367,7 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         avg = {k: (v.to(ref[k].dtype) if v.is_floating_point() else v) for k, v in swa_state.items()}
         keep = {k: v.detach().cpu().clone() for k, v in ref.items()}
         model.load_state_dict(avg)
-        pv_swa, _ = predict(model, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+        pv_swa, _ = predict(model, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux)
         d_swa = macro_auc(yv, pv_swa)
         model.load_state_dict(keep)
         log(f"  SWA-ONLY: averaged {swa_n} epoch(s) ({args.swa_start}-{swa_last}) -> HELD-OUT "
@@ -1255,7 +1391,7 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 raise SystemExit(f"--swa-windows: window {w[0]}-{w[1]} received no epochs")
             model.load_state_dict({k: (v.to(ref[k].dtype) if v.is_floating_point() else v)
                                    for k, v in mw_state[w].items()})
-            pv_w, _ = predict(model, C, ND, META, M, va, dev, args.batch, args.k_eval, xaux=xaux)
+            pv_w, _ = predict(model, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux)
             d_w = macro_auc(yv, pv_w)
             res.append({"window": list(w), "n_averaged": mw_n[w], "auc": d_w, "delta_vs_best": d_w - best})
             log(f"  SWA WINDOW {w[0]}-{w[1]} ({mw_n[w]} epochs) -> HELD-OUT fold-{fold} AUC {d_w:.4f}  "
@@ -1279,6 +1415,12 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--eval-batch", type=int, default=0,
+                    help="studies per eval forward (fp32, all triplets); 0 = --batch. CoAtNet-2 @384 (dama) OOMs at 4")
+    ap.add_argument("--encoder-img", type=int, default=0,
+                    help="resize the cached triplets to this many px right before the encoder (0 = no resize). "
+                         "384 gives a patch-16 encoder (DINOv3) the same 24x24 token grid as DINOv2-14 at 336, "
+                         "which the per-token geometry of the anchored arms requires (docs/analysis_d4_blend.md)")
     ap.add_argument("--backbone", default="efficientnet_b3",
                     help="timm name, radio:<version>, or tips:<hf repo or local snapshot dir>")
     ap.add_argument("--backbone2", default="",
@@ -1384,6 +1526,8 @@ def main() -> None:
                     help="EVAL ONLY: load this checkpoint and score it on --folds through the trainer's own "
                          "predict/xaux path, then exit. No training. Use for checkpoint comparisons that must "
                          "not drift from the training eval path.")
+    ap.add_argument("--eval-limit", type=int, default=0,
+                    help="--eval-ckpt only: score the first N holdout studies (CPU parity checks); 0 = all")
     ap.add_argument("--soup-encoder", type=Path, default=None,
                     help="with --eval-ckpt: average this second checkpoint's `encoder.*` tensors into the "
                          "loaded ones (TRUNK SOUP). Heads are left alone -- they sit at ~1.0 relative drift "
@@ -1410,6 +1554,21 @@ def main() -> None:
                     help="probability of mirroring a study to the opposite knee, swapping "
                          "the medial/lateral label pairs. Breaks the positional shortcut the "
                          "left-knee normalisation hands the four side-defined labels.")
+    ap.add_argument("--mirror-swap", type=int, default=1, choices=[0, 1],
+                    help="with --mirror-p: 1 = swap the medial/lateral label pairs on a mirrored study (the original "
+                         "arm); 0 = keep every label, the anatomical mirror of the 0.949 notebook (uakari)")
+    ap.add_argument("--eval-mirror", type=int, default=0, choices=[0, 1],
+                    help="--eval-ckpt only: average the plain and the anatomically mirrored view (no label swap); "
+                         "pixel-only, refused for xview arms")
+    ap.add_argument("--factor-lora-r", type=int, default=0,
+                    help="grouped series adapters (NEXT_STEPS_series_adapters.md, zebu): rank of the per-(plane, "
+                         "contrast) low-rank updates on the last --unfreeze-last blocks; 0 = off")
+    ap.add_argument("--factor-lora-alpha", type=float, default=16.0)
+    ap.add_argument("--factor-lora-lr", type=float, default=1e-4, help="lr of the shared A")
+    ap.add_argument("--factor-lora-lr-ratio", type=float, default=16.0, help="B lr = A lr x this (LoRA+)")
+    ap.add_argument("--factor-lora-targets", default="qkv,proj,fc1,fc2")
+    ap.add_argument("--mono-slice", action="store_true",
+                    help="feed the centre slice in all 3 channels instead of the (k-1, k, k+1) triplet (train AND eval)")
     ap.add_argument("--paper-aug", action="store_true",
                     help="AnyMC3D (arXiv 2512.12887) augmentation: rot +-30 p0.2, zoom 0.7-1.4 p0.2, per-series "
                          "noise/blur/brightness/contrast/low-res/gamma (paper_intensity_bag). No flips.")
@@ -1429,6 +1588,14 @@ def main() -> None:
     ap.add_argument("--mixup-alpha", type=float, default=0.0,
                     help="Beta(a,a) mixup on pixels AND targets; 0 disables. 0.2-0.4 typical.")
     ap.add_argument("--cache", type=Path, default=PROJECT / "cache" / "dualstage_24sl_336px")
+    ap.add_argument("--series-set", default=None, choices=["slots", "all"],
+                    help="read the EVERY-SERIES cache (--cache cache/dualstage_allseries_336px; NEXT_STEPS_series_"
+                         "adapters.md): slots = the six slot series through the new loader (parity with the slot "
+                         "cache), all = every series of a study with (plane, contrast) tag embeddings (reedbuck / "
+                         "tapeti). Unset = the slot cache path, unchanged")
+    ap.add_argument("--series-cap", type=int, default=8,
+                    help="--series-set all: at most this many series per study per TRAINING step (uniform subset); "
+                         "evaluation always uses every series")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--train-metric-n", type=int, default=250)
     ap.add_argument("--text-emb", type=Path, default=None,
@@ -1650,7 +1817,9 @@ def main() -> None:
     ap.add_argument("--xv-anchor-mu", type=float, default=0.05,
                     help="kowari / ringtail: weight of the cosine anchor to frozen pretrained final-layer tokens")
     ap.add_argument("--xv-ema", type=float, default=0.999)
-    ap.add_argument("--xv-manifest", type=Path, default=PROJECT / "cache" / "lift3d_manifest")
+    ap.add_argument("--xv-manifest", type=Path, default=None,
+                    help="default: cache/lift3d_manifest (slot cache) or cache/lift3d_manifest_allseries "
+                         "(--series-set)")
     args = ap.parse_args()
     # Validated before any data is touched (no RNG involved); None when every --xv-* arm flag is off.
     args.xview_cfg = xview_config(args)
@@ -1659,12 +1828,37 @@ def main() -> None:
     torch.manual_seed(args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
 
-    uids, C, M = cache_memmap.load(args.cache)
-    ND = np.load(args.cache / "n_distinct.npy")
-    META = normalise_meta(np.load(args.cache / "slot_meta.npy"), M)
+    if args.xv_manifest is None:
+        args.xv_manifest = PROJECT / "cache" / ("lift3d_manifest_allseries" if args.series_set else "lift3d_manifest")
+    if args.series_set:
+        global SERIES
+        from dualstage.series_data import SeriesStudyTables
+        if args.series_set == "all":
+            bad = [n_ for n_, on in (("--mirror-p", args.mirror_p > 0), ("--cutmix-p", args.cutmix_p > 0),
+                                     ("--mixup-alpha", args.mixup_alpha > 0),
+                                     ("--subset-distill", args.subset_distill > 0),
+                                     ("--xv-tamandua/aux-head/kowari/ringtail",
+                                      args.xview_cfg is not None and (args.xview_cfg.tamandua_on
+                                                                      or args.xview_cfg.aux_head_on
+                                                                      or args.xview_cfg.kowari_on
+                                                                      or args.xview_cfg.ringtail_on))) if on]
+            if bad:
+                raise SystemExit(f"--series-set all is not wired with {bad}: they align studies or series by slot "
+                                 f"position, which the series list does not have")
+        SERIES = SeriesStudyTables(args.cache, args.series_set, cap=args.series_cap)
+        uids, C, M, ND, META = SERIES.uids, None, SERIES.M, SERIES.ND, SERIES.META
+        log(f"  SERIES CACHE {args.cache}: {SERIES.describe()}")
+    else:
+        uids, C, M = cache_memmap.load(args.cache)
+        ND = np.load(args.cache / "n_distinct.npy")
+        META = normalise_meta(np.load(args.cache / "slot_meta.npy"), M)
     Y, W, label_src = load_targets(pd.read_csv(PROJECT / "data" / "train.csv"), uids)
     log(f"LABEL SET: {label_src}")   # provenance: which table produced these targets
     log(f"  target mean {Y.mean():.4f}  weight mean {W.mean():.4f}")
+    if args.mono_slice:
+        global MONO_SLICE
+        MONO_SLICE = True
+        log("  MONO-SLICE: centre slice replicated to 3 channels (no k-1 / k+1 neighbours), train and eval")
     if args.paper_aug:
         # AnyMC3D (arXiv 2512.12887, App. A3) geometric settings, 2D in-plane version: rotation +-30 deg with p 0.2,
         # zoom U(0.7, 1.4) with p 0.2 (zoom-OUT included, unlike the project default). Translation stays the project's
@@ -1711,7 +1905,7 @@ def main() -> None:
             f"(language-residualised), lambda {args.text_lambda}")
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    log(f"cache {C.shape}; meta {META.shape}; patience {args.patience}; "
+    log(f"cache {SERIES.pix_shape if SERIES is not None else C.shape}; meta {META.shape}; patience {args.patience}; "
         f"folds {args.folds}; {args.backbone} unfreeze_last={args.unfreeze_last}")
 
     if args.swa_windows:
@@ -1730,7 +1924,11 @@ def main() -> None:
     if args.xview_cfg is not None:
         # Header geometry for every cache row, built once (CPU, no pixels) and shared by all folds.
         from dualstage.xview import XviewGeometry
-        XGEO = XviewGeometry.from_manifest(args.xv_manifest, uids, M, ND, args.seed, log)
+        if SERIES is not None:
+            XGEO = XviewGeometry.from_series_manifest(args.xv_manifest, uids, SERIES.rows, SERIES.series, M, ND,
+                                                      args.seed, log)
+        else:
+            XGEO = XviewGeometry.from_manifest(args.xv_manifest, uids, M, ND, args.seed, log)
     t0 = time.time()
     summaries, parts = [], []
     for fold in [int(x) for x in args.folds.split(",")]:
@@ -1751,7 +1949,8 @@ def main() -> None:
                                    "intensity": args.aug_intensity, "erase_p": args.erase_p,
                                    "intensity_p": args.intensity_p, "cutmix_p": args.cutmix_p,
                                    "elastic_p": args.elastic_p, "elastic_alpha": args.elastic_alpha,
-                                   "mixup_alpha": args.mixup_alpha, "mirror_p": args.mirror_p},
+                                   "mixup_alpha": args.mixup_alpha, "mirror_p": args.mirror_p,
+                                   "mirror_swap": int(args.mirror_swap)},
                            "train_label_table": (str(args.train_label_table) if args.train_label_table else None),
                            "train_label_flips": int(n_flip),
                            "cell_weights": (str(args.cell_weights) if args.cell_weights else None),
@@ -1768,8 +1967,17 @@ def main() -> None:
                            "lora_lr_ratio": float(args.lora_lr_ratio),
                            "lora_wd": args.lora_wd,
                            "paper_aug": bool(args.paper_aug),
+                           "mono_slice": bool(args.mono_slice),
+                           "series_set": args.series_set,
+                           "series_cap": (int(args.series_cap) if args.series_set == "all" else None),
+                           "series_cache": (str(args.cache) if args.series_set else None),
+                           "factor_lora": ({"r": args.factor_lora_r, "alpha": args.factor_lora_alpha,
+                                            "lr": args.factor_lora_lr, "lr_ratio": args.factor_lora_lr_ratio,
+                                            "targets": args.factor_lora_targets}
+                                           if args.factor_lora_r > 0 else None),
                            "lora_targets": args.lora_targets,
-                           "mirror_p": float(args.mirror_p),
+                           "encoder_img": int(args.encoder_img),
+                           "mirror_p": float(args.mirror_p), "mirror_swap": int(args.mirror_swap),
                            "label_q": int(args.label_q),
                            "flat_pool": bool(args.flat_pool),
                            "series_moments": bool(args.series_moments),

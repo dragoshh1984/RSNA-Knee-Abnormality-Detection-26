@@ -59,10 +59,13 @@ class SlotSeries:
 
 
 def study_series(man: Manifest, study: str) -> dict[str, SlotSeries]:
-    """Present slot-series of a study with usable geometry, keyed by slot name."""
+    """Present slot-series of a study with usable geometry, keyed by slot name.
+
+    Rows with no slot (the extra series of an every-series manifest, slot "") are skipped: the frame and every
+    slot-keyed consumer see exactly the slot manifest's view."""
     out = {}
     for r in man.series[man.series["study"] == study].itertuples(index=False):
-        if not bool(r.geom_ok):
+        if not bool(r.geom_ok) or not isinstance(r.slot, str) or not r.slot:
             continue
         out[r.slot] = SlotSeries(
             series_idx=int(r.series_idx), slot=r.slot, plane=r.plane,

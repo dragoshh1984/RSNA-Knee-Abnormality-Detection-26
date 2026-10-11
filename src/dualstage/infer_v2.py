@@ -216,6 +216,7 @@ def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
                      xv_seed=int(xv.get("seed", 2026)), xv_lq2=str(xv.get("lq2", "")))
     model = StudyNetV2(backbone=resolve_encoder_spec(cfg["backbone"], pkg_dir, cfg), pretrained=False,
                        img=int(cfg.get("img", 336)),
+                       encoder_img=int(cfg.get("encoder_img", ck.get("encoder_img", 0)) or 0),
                        use_meta=bool(cfg.get("meta", True)),
                        n_meta=int(cfg.get("n_meta", len(META_COLS))),
                        window_mil=wmil,
@@ -241,6 +242,18 @@ def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
             targets=tuple(lcfg["targets"]) if lcfg.get("targets") else None,
             use_rslora=bool(lcfg.get("rslora", True)),
             use_dora=bool(lcfg.get("dora", False)))
+        model.to(dev)
+    # Grouped series adapters (zebu / dorcopsis, NEXT_STEPS_series_adapters.md): like LoRA, the adapter tensors only
+    # exist once the Linear layers are wrapped, so wrap BEFORE the load. The recipe travels in the checkpoint
+    # (train_v2_folds writes `factor_lora`); slot tags come from the slot names, which are the pipeline's SLOTS.
+    fcfg = cfg.get("factor_lora") or ck.get("factor_lora")
+    if fcfg and int(fcfg.get("r", 0)) > 0:
+        from rsna_baseline.config import SLOTS
+        tg = fcfg.get("targets")
+        model.apply_factor_lora_adapters(
+            int(fcfg.get("unfreeze_last", cfg.get("unfreeze_last", 9))), int(fcfg["r"]), float(fcfg["alpha"]),
+            [s[0] for s in SLOTS],
+            targets=(tuple(x for x in tg.split(",") if x) if isinstance(tg, str) else tg))
         model.to(dev)
     state = ck.get("model", ck)
     missing, unexpected = model.load_state_dict(state, strict=False)
@@ -288,6 +301,18 @@ def shift_uint8(x: torch.Tensor, dx: float = 0.05, dy: float = 0.05) -> torch.Te
     v = F.grid_sample(v, grid, mode="bilinear", padding_mode="border", align_corners=False)
     return v.clamp(0, 1).mul(255.0).round().to(torch.uint8).reshape(sh)
 
+
+def reverse_triplet(x: torch.Tensor) -> torch.Tensor:
+    """Slice-order view: each triplet (c-1, c, c+1) presented as (c+1, c, c-1) on the RGB axis.
+
+    From the CoAtNet "Raptor" public recipe (docs/analysis_d4_blend.md 5.5, its only TTA, weight 0.10). It moves no
+    pixel within a slice and keeps the CENTRE channel in the centre, which is where every token's patient-mm position
+    is taken (xview), so it is valid for the anchored arms too, unlike `shift_uint8`. ``x``: (B, n_slot, k, 3, H, W).
+    """
+    return x.flip(3)
+
+
+reverse_triplet.geometry_safe = True
 
 # The measured TTA policy: (k_eval, transform). +0.0041 mean, 5/5 folds, over 19 tricks tested.
 TTA_VIEWS = [(10, None), (6, shift_uint8)]
@@ -362,7 +387,7 @@ def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
         # Explicit per-call policy. Needed to fit the 9 h cap: the blend at 10 members x 16 triplets projects to
         # 9.4 h at our measured 0.059 h per member-triplet, and submission 56341143 duly returned no score.
         views = list(tta_views)
-        if xgeo is not None and any(t is not None for _, t in views):
+        if xgeo is not None and any(t is not None and not getattr(t, "geometry_safe", False) for _, t in views):
             raise NotImplementedError("a pixel transform is not valid for an arm with fixed per-token anchors")
     elif tta_policy not in ("auto", "full", "k_only"):
         raise ValueError(f"tta_policy must be auto|full|k_only, got {tta_policy!r}")
@@ -384,7 +409,7 @@ def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
             imgs = torch.from_numpy(load_triplets(C, ND, sel, k_v, False, rng, centres_out=cen)).to(dev)
             geo = xgeo(sel, cen, M[sel] > 0.5, k_v) if xgeo is not None else None
             if tf is not None:
-                if xgeo is not None:
+                if xgeo is not None and not getattr(tf, "geometry_safe", False):
                     # A TTA transform moves pixels under fixed coordinates; the anchored arms were never
                     # measured that way, so refuse rather than score a mismatched pair.
                     raise NotImplementedError("TTA transforms are not wired for the xview arms")

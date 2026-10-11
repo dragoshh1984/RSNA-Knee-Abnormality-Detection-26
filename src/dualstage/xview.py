@@ -224,16 +224,106 @@ class XviewGeometry:
         log(f"  xview geometry: {stats}")
         return cls(poses, frames, M, ND, seed, stats)
 
+    @classmethod
+    def from_series_manifest(cls, manifest_dir, uids: list[str], rows: np.ndarray, series_table, M: np.ndarray,
+                             ND: np.ndarray, seed: int = 2026, log=print) -> "XviewGeometry":
+        """Poses keyed by (study row, COLUMN) of the every-series study tables (`series_data.SeriesStudyTables`):
+        ``rows`` (n_study, S_w) series rows (-1 absent), ``series_table`` the series cache's series.csv.
+
+        The manifest must be the every-series one (`scripts/lift3d_manifest.py --series-cache`), whose series_idx is
+        the cache's series row. The study frame is built from the SLOT series exactly as `from_manifest` builds it
+        (`lift3d.lift.study_frame` skips the non-slot rows), so a slot series gets the identical pose under both
+        constructors. An extra (non-slot) series gets a pose in that frame when its own header geometry is usable
+        and its crop centre lies within `MAX_SLOT_OFFSET_MM` of the frame's reference slot (the mixed-position rule
+        `study_frame` applies to slots); otherwise it keeps its pixels and gets `ok = False` tokens. Counted.
+        """
+        from lift3d import manifest as lman
+        from lift3d.lift import MAX_SLOT_OFFSET_MM, SlotSeries, crop_centre, study_frame
+        from lift3d.window_coords import cache_to_dicom
+
+        t0 = time.time()
+        man = lman.load(manifest_dir)
+        if len(man.series) != len(series_table) or not (
+                man.series["series_uid"].astype(str).to_numpy() == series_table["series_uid"].astype(str).to_numpy()
+        ).all():
+            raise ValueError(f"{manifest_dir} is not the every-series manifest of this series cache "
+                             f"({len(man.series)} vs {len(series_table)} rows, or a different row order)")
+
+        def pose_of(ss) -> SeriesPose:
+            g = ss.geom
+            band = man.band_idx[ss.series_idx]
+            return SeriesPose(
+                pos=np.asarray(g.positions, float), row_dir=np.asarray(g.row_dir, float),
+                col_dir=np.asarray(g.col_dir, float), normal=np.asarray(g.normal, float),
+                dr=float(g.spacing_rc[0]), dc=float(g.spacing_rc[1]), r0=ss.r0, c0=ss.c0, h=ss.h, w=ss.w,
+                flip_x=(ss.side == "R" and ss.plane in ("Coronal", "Axial")),
+                d_of_cache=np.asarray(cache_to_dicom(band, ss.side, ss.plane), np.int64),
+                slice_k=np.asarray(g.slice_k, float), gap=float(g.slice_gap), plane=PLANES.index(ss.plane))
+
+        poses: dict[tuple[int, int], SeriesPose] = {}
+        frames: list[StudyFrame | None] = [None] * len(uids)
+        cnt = {"n_frame_fail": 0, "slot_dropped_mixed_position": 0, "slot_no_geometry": 0, "extra_posed": 0,
+               "extra_no_geometry": 0, "extra_far_from_frame": 0, "extra_in_failed_frame": 0}
+        sr = man.series
+        for i, u in enumerate(uids):
+            present = [(s, int(rows[i, s])) for s in range(rows.shape[1]) if rows[i, s] >= 0 and M[i, s] > 0.5]
+            if M[i].max() > 0.5 and (ND[i][M[i] > 0.5] <= 0).any():
+                raise ValueError(f"study {u}: a present series has n_distinct <= 0")
+            try:
+                slot_series, frame, dropped = study_frame(man, u)
+            except ValueError as exc:
+                cnt["n_frame_fail"] += 1
+                cnt["extra_in_failed_frame"] += sum(1 for _, r in present if not sr.at[r, "slot"])
+                log(f"  xview geometry: study {u} has no frame ({exc}); its tokens get no geometry")
+                continue
+            frames[i] = StudyFrame(np.asarray(frame.centre, float), np.asarray(frame.axes, float), frame.side == "R")
+            ref_c = crop_centre(slot_series[frame.ref_slot])
+            for s, r in present:
+                if sr.at[r, "study"] != u:
+                    raise ValueError(f"series row {r} belongs to {sr.at[r, 'study']}, not {u}")
+                name = sr.at[r, "slot"]
+                if name:
+                    if name in slot_series:
+                        poses[(i, s)] = pose_of(slot_series[name])
+                    elif name in dropped:
+                        cnt["slot_dropped_mixed_position"] += 1
+                    else:
+                        cnt["slot_no_geometry"] += 1
+                    continue
+                if not bool(sr.at[r, "geom_ok"]):
+                    cnt["extra_no_geometry"] += 1
+                    continue
+                side = sr.at[r, "side"]
+                ss = SlotSeries(series_idx=r, slot="", plane=sr.at[r, "plane"],
+                                side=side if side in ("L", "R") else None, geom=man.geometry(r),
+                                r0=int(sr.at[r, "r0"]), c0=int(sr.at[r, "c0"]), h=int(sr.at[r, "h"]),
+                                w=int(sr.at[r, "w"]), offset=int(sr.at[r, "offset"]))
+                if np.linalg.norm(crop_centre(ss) - ref_c) > MAX_SLOT_OFFSET_MM:
+                    cnt["extra_far_from_frame"] += 1
+                    continue
+                poses[(i, s)] = pose_of(ss)
+                cnt["extra_posed"] += 1
+        n_present = int((M > 0.5).sum())
+        stats = {"n_studies": len(uids), "n_present_series": n_present, "n_poses": len(poses),
+                 "n_present_without_geometry": n_present - len(poses), **cnt, "seconds": round(time.time() - t0, 1)}
+        log(f"  xview geometry (every-series manifest): {stats}")
+        return cls(poses, frames, M, ND, seed, stats)
+
     # ------------------------------------------------------------------ per batch
     def batch_geometry(self, sel: np.ndarray, centres: np.ndarray, theta: np.ndarray | None,
-                       present: np.ndarray, k: int, partner: bool = False) -> "BatchGeometry":
+                       present: np.ndarray, k: int, partner: bool = False,
+                       cols: np.ndarray | None = None) -> "BatchGeometry":
         """Coordinates of every token the model will see for this batch.
 
         ``sel`` (B,) cache rows; ``centres`` (B, S, K) triplet centres as `v2data.triplet_centres` returned them
         (filled by `load_triplets(..., centres_out=)`); ``theta`` (B*S*K, 2, 3) replayed affine or None (eval);
         ``present`` (B, S) bool - the mask the MODEL receives (after slot dropout), which fixes the series order;
-        ``partner`` - bettong: coordinates from another study's geometry (`self.partner`).
+        ``partner`` - bettong: coordinates from another study's geometry (`self.partner`);
+        ``cols`` (B, S) - every-series data path: batch column (b, s) is column ``cols[b, s]`` of the study tables
+        the poses / ND are keyed by (None = the column IS the slot, as before).
         """
+        if cols is not None and partner:
+            raise ValueError("bettong (partner geometry) is a slot-keyed control; not wired for the series path")
         B, S = present.shape
         yy, xx = np.meshgrid(np.arange(TOK), np.arange(TOK), indexing="ij")
         xo = (PATCH * xx.ravel() + 6.5 + 0.5) / IMG * 2 - 1           # normalised output coords of patch centres
@@ -252,8 +342,11 @@ class XviewGeometry:
         plane = np.zeros(N, np.int64)
         for n, (b, s) in enumerate(rows):
             i = int(sel[b])
-            nd = int(self.ND[i, s])
-            pose, frame = self.poses.get((i, s)), self.frames[i]
+            sg = s if cols is None else int(cols[b, s])
+            if sg < 0:
+                raise ValueError(f"batch row {b} column {s}: present but no study-table column")
+            nd = int(self.ND[i, sg])
+            pose, frame = self.poses.get((i, sg)), self.frames[i]
             if partner:
                 j = int(self.partner[i])
                 pose = self.poses.get((j, s), pose)
@@ -1107,11 +1200,13 @@ class XviewAux:
 
     # ---------------------------------------------------------------- per batch
     def prepare(self, sel: np.ndarray, centres: np.ndarray, theta: np.ndarray | None, present: np.ndarray,
-                k: int, train: bool) -> dict:
-        """CPU geometry for one batch -> {"model": kwargs dict for StudyNetV2.forward(xgeo=...) or None, ...}."""
+                k: int, train: bool, cols: np.ndarray | None = None) -> dict:
+        """CPU geometry for one batch -> {"model": kwargs dict for StudyNetV2.forward(xgeo=...) or None, ...}.
+        ``cols``: every-series data path only (see `XviewGeometry.batch_geometry`)."""
         cfg = self.cfg
         t0 = time.time()
-        g = self.geom.batch_geometry(sel, centres, theta, present, k, partner=(cfg.geometry == "partner"))
+        g = self.geom.batch_geometry(sel, centres, theta, present, k, partner=(cfg.geometry == "partner"),
+                                     **({"cols": cols} if cols is not None else {}))
         if not train and getattr(self, "eval_rotate_deg", 0.0):
             # GEOMETRY-CONSISTENT TTA for the anchored family. `predict_member` refuses a PIXEL
             # transform here because the per-token anchors are fixed in patient mm and shifting

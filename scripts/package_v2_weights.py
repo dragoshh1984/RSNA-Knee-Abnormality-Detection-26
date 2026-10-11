@@ -111,6 +111,10 @@ def main() -> None:
     xv = variant.get("xview") or {}
     if xv:
         cfg["xview"] = dict(xv)
+    # encoder input resize (DINOv3 at 384 on the 336 cache): it changes the encoder's build resolution, so it is
+    # architecture. build_member also falls back to the checkpoint's own key.
+    if variant.get("encoder_img"):
+        cfg["encoder_img"] = int(variant["encoder_img"])
     if variant.get("window_mil"):
         cfg.update({"window_mil": True,
                     "window_head": variant["window_head"],

@@ -7,6 +7,13 @@ the `lat_of` log line equals the one the 2D cache build printed.
 Usage:
   CUDA_VISIBLE_DEVICES="" RSNA_KNEE_MAX_THREADS=12 PYTHONPATH=src \
     uv run python scripts/lift3d_manifest.py 2>&1 | tee outputs/lift3d/manifest.log
+
+EVERY-SERIES mode (NEXT_STEPS_series_adapters.md §4.3): `--series-cache cache/dualstage_allseries_336px --out
+cache/lift3d_manifest_allseries` writes one row per SERIES in the series cache's row order (series_idx == the
+cache's series_row; non-slot series have slot "" and slot_idx -1), with the slice orders the cache build actually
+used (its orders.jsonl). Acceptance there: 24,371 rows; every slot row identical to `--compare-manifest`
+(cache/lift3d_manifest) field for field; the geometry failures of the extra series are counted, not refused
+(they become `ok = False` tokens in the model, as the slot series without geometry always did).
 """
 
 from __future__ import annotations
@@ -51,15 +58,70 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def compare_slot_rows(new_dir: Path, ref_dir: Path) -> dict:
+    """Every-series mode: each slot row of the WRITTEN manifest must equal the slot manifest's row for the same
+    series, field for field (scalars, axes, band indices, every slice position, every file name). Both sides are
+    read back from disk, so the floats have been through the same CSV round trip (comparing the in-memory floats
+    against CSV-loaded ones reports last-digit noise in slice_gap on ~12% of rows)."""
+    new, ref = M.load(new_dir), M.load(ref_dir)
+    rpos = {u: j for j, u in enumerate(ref.series["series_uid"])}
+    cols = ["study", "slot", "slot_idx", "plane", "side", "dir", "n_slices", "px", "want", "crop", "r0", "c0", "h",
+            "w", "R", "C", "dr", "dc", "slice_gap", "lat_tag", "n_band_distinct", "geom_ok", "order_source"]
+    bad, n = [], 0
+    for i, r in enumerate(new.series.itertuples(index=False)):
+        if r.slot == "":
+            continue
+        n += 1
+        j = rpos.get(r.series_uid)
+        if j is None:
+            bad.append((r.series_uid, "missing from the slot manifest"))
+            continue
+        o = ref.series.iloc[j]
+        for c in cols:
+            a, b = getattr(r, c), o[c]
+            same = (a == b) or (isinstance(a, float) and isinstance(b, float) and np.isnan(a) and np.isnan(b))
+            if not same:
+                bad.append((r.series_uid, c, a, b))
+                break
+        else:
+            no, ro, rn = int(r.offset), int(o["offset"]), int(o["n_slices"])
+            if not (np.array_equal(new.axes[i], ref.axes[j], equal_nan=True)
+                    and np.array_equal(new.band_idx[i], ref.band_idx[j])
+                    and np.array_equal(new.ipp[no:no + rn], ref.ipp[ro:ro + rn], equal_nan=True)
+                    and new.files[no:no + rn] == ref.files[ro:ro + rn]):
+                bad.append((r.series_uid, "arrays differ"))
+    return {"slot_rows_compared": n, "slot_rows_in_ref": int(len(ref.series)), "slot_rows_mismatch": len(bad),
+            "slot_rows_mismatch_examples": [str(b) for b in bad[:5]],
+            "slot_rows_pass": bool(n == len(ref.series) and not bad)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=PROJECT / "cache" / "lift3d_manifest")
     ap.add_argument("--workers", type=int, default=min(12, thread_guard.max_threads()))
     ap.add_argument("--slice-order", type=Path, default=PROJECT / "cache" / "slice_order.json")
+    ap.add_argument("--series-cache", type=Path, default=None,
+                    help="every-series mode: rows (and slice orders) from this series cache instead of the slots")
+    ap.add_argument("--compare-manifest", type=Path, default=PROJECT / "cache" / "lift3d_manifest",
+                    help="every-series mode: the slot manifest every slot row must equal")
     ap.add_argument("--ref-build-log", type=Path,
                     default=PROJECT / "outputs" / "dualstage_memmap_build.log",
                     help="log of the cache/dualstage_24sl_336px build (holds its lat_of line)")
+    ap.add_argument("--band", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                    help="slice band of the 2D cache this manifest describes (default config.SLICE_BAND)")
+    ap.add_argument("--crop-mm", type=float, default=None,
+                    help="CROP_MM of the 2D cache this manifest describes (default config.CROP_MM 130)")
+    ap.add_argument("--cache-slices", type=int, default=None,
+                    help="K_CACHE of the 2D cache this manifest describes (default 24)")
     args = ap.parse_args()
+    if args.band is not None:
+        if not 0.0 <= args.band[0] < args.band[1] <= 1.0:
+            raise SystemExit(f"--band {args.band}: need 0 <= LO < HI <= 1")
+        bconfig.SLICE_BAND = tuple(float(x) for x in args.band)
+    if args.cache_slices is not None:
+        M.CACHE_SLICES = int(args.cache_slices)
+    if args.crop_mm is not None:
+        bconfig.CROP_MM = float(args.crop_mm)
     if bconfig.RULES != bconfig.RULES_NATIVE:
         raise SystemExit(f"RULES {bconfig.RULES} != RULES_NATIVE")
     workers = min(args.workers, 12)
@@ -80,19 +142,36 @@ def main() -> None:
     log(f"{len(hdr)} series probed, {len(slot_map)} studies, {time.time() - t0:.0f}s; {lat_line}")
 
     rows = []
-    for study in sorted(slot_map):
-        for slot_idx, (name, plane, _, _) in enumerate(SLOTS):
-            rec = slot_map[study].get(name)
-            if rec is None:
-                continue
-            side = lat_map.get(study)
-            rows.append({"study": study, "slot": name, "slot_idx": slot_idx,
-                         "series_uid": rec["SeriesInstanceUID"], "plane": plane,
+    if args.series_cache is not None:
+        # every-series mode: the series cache's own row order, so manifest series_idx == cache series_row
+        table = pd.read_csv(args.series_cache / "series.csv", keep_default_na=False,
+                            dtype={"slot": str, "side": str})
+        hpos = {u: j for j, u in enumerate(hdr["SeriesInstanceUID"].astype(str))}
+        for t in table.itertuples(index=False):
+            rec = hdr.iloc[hpos[t.series_uid]]
+            side = lat_map.get(t.study)
+            if (side if side in ("L", "R") else "") != t.side:
+                raise SystemExit(f"{t.series_uid}: side {side!r} != series cache side {t.side!r}")
+            rows.append({"study": t.study, "slot": t.slot, "slot_idx": int(t.slot_idx),
+                         "series_uid": t.series_uid, "plane": t.plane,
                          "side": side if side in ("L", "R") else "", "dir": rec["dir"],
                          "probe_files": list(rec["files"]), "px": float(rec["px"]),
                          "hdr_R": pd.to_numeric(rec["Rows"], errors="coerce"),
                          "hdr_C": pd.to_numeric(rec["Columns"], errors="coerce")})
-    log(f"{len(rows)} slot-series; reading every slice header with {workers} processes")
+    else:
+        for study in sorted(slot_map):
+            for slot_idx, (name, plane, _, _) in enumerate(SLOTS):
+                rec = slot_map[study].get(name)
+                if rec is None:
+                    continue
+                side = lat_map.get(study)
+                rows.append({"study": study, "slot": name, "slot_idx": slot_idx,
+                             "series_uid": rec["SeriesInstanceUID"], "plane": plane,
+                             "side": side if side in ("L", "R") else "", "dir": rec["dir"],
+                             "probe_files": list(rec["files"]), "px": float(rec["px"]),
+                             "hdr_R": pd.to_numeric(rec["Rows"], errors="coerce"),
+                             "hdr_C": pd.to_numeric(rec["Columns"], errors="coerce")})
+    log(f"{len(rows)} series rows; reading every slice header with {workers} processes")
 
     jobs = [(i, r["dir"], r["probe_files"]) for i, r in enumerate(rows)]
     results: list[dict | None] = [None] * len(rows)
@@ -106,7 +185,14 @@ def main() -> None:
                     f"ETA {(len(rows) - k - 1) * el / (k + 1):.0f}s")
     log(f"slice headers read in {time.time() - t1:.0f}s")
 
-    slice_order = json.loads(args.slice_order.read_text())
+    if args.series_cache is not None:
+        slice_order = {}
+        for ln in (args.series_cache / "orders.jsonl").read_text().splitlines():
+            e = json.loads(ln)
+            slice_order[e["series_uid"]] = {"files": e["files"], "good": e["good"]}
+        log(f"slice orders from {args.series_cache / 'orders.jsonl'}: {len(slice_order)} series")
+    else:
+        slice_order = json.loads(args.slice_order.read_text())
     table, axes, band, ipp_all, files_all = [], [], [], [], []
     offset = 0
     for i, (r, res) in enumerate(zip(rows, results)):
@@ -161,10 +247,11 @@ def main() -> None:
     # ---------------- acceptance ----------------
     acc: dict = {}
     keys_missing = int((~df["series_uid"].isin(slice_order.keys())).sum())
+    n_expected = 24371 if args.series_cache is not None else 20130
     acc["n_slot_series"] = len(df)
-    acc["slot_series_expected"] = 20130
+    acc["slot_series_expected"] = n_expected
     acc["slot_series_missing_from_slice_order"] = keys_missing
-    acc["slot_series_pass"] = bool(len(df) == 20130 and keys_missing == 0)
+    acc["slot_series_pass"] = bool(len(df) == n_expected and keys_missing == 0)
     acc["order_geom_eq_2d"] = int(df["order_geom_eq_2d"].sum())
     acc["order_native_eq_2d"] = int(df["order_native_eq_2d"].sum())
     acc["order_stored_eq_2d"] = int(sum(
@@ -172,6 +259,10 @@ def main() -> None:
         for o, n, u in zip(df["offset"], df["n_slices"], df["series_uid"])
         if u in slice_order))
     acc["order_pass"] = bool(acc["order_geom_eq_2d"] == len(df))
+    if args.series_cache is not None:
+        acc["geom_ok_slot_rows"] = int(df.loc[df["slot"] != "", "geom_ok"].sum())
+        acc["geom_ok_extra_rows"] = int(df.loc[df["slot"] == "", "geom_ok"].sum())
+        acc["n_extra_rows"] = int((df["slot"] == "").sum())
     acc["geom_ok"] = int(df["geom_ok"].sum())
     acc["geom_err_counts"] = (df.loc[~df["geom_ok"], "geom_err"]
                               .str.replace(r"[-\d.]+", "#", regex=True)
@@ -207,6 +298,13 @@ def main() -> None:
         "crop_applied": int(df["crop"].sum()), "acceptance": acc,
     }
     (args.out / "meta.json").write_text(json.dumps(meta, indent=1, default=str))
+    if args.series_cache is not None:
+        # after the write: both manifests compared as loaded from disk (see compare_slot_rows)
+        cmp = compare_slot_rows(args.out, args.compare_manifest)
+        for k, v in cmp.items():
+            log(f"ACCEPT {k}: {v}")
+        meta["acceptance"].update(cmp)
+        (args.out / "meta.json").write_text(json.dumps(meta, indent=1, default=str))
     log(f"wrote {args.out}: {len(df)} series, {offset} slices, {time.time() - t0:.0f}s total")
 
 

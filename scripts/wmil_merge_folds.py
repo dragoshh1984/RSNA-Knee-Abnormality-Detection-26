@@ -43,7 +43,11 @@ import pandas as pd  # noqa: E402
 _TOP_LEVEL_DEFAULTS = {"series_moments": False, "ordinal": False, "grade_weight": 0.0,
                        "series_pool": "max", "rank_lambda": 0.0, "rank_bank": 256, "rank_shuffle": False, "swa_only": False, "train_frac": 1.0,
                        "subset_distill": 0.0,
-                       "subset_keep_p": 0.5, "subset_tau": 0.5}
+                       "subset_keep_p": 0.5, "subset_tau": 0.5,
+                       "mirror_swap": 1}
+# Same for keys added inside the recorded `aug` block (--mirror-swap, 2026-10-10: loris folds 0-2 predate it,
+# folds 3-4 record its default 1; with mirror_p 0.0 it never executes either way).
+_AUG_DEFAULTS = {"mirror_swap": 1}
 
 
 def _fill_top_level_defaults(variant: dict | None) -> dict | None:
@@ -55,6 +59,12 @@ def _fill_top_level_defaults(variant: dict | None) -> dict | None:
         variant = dict(variant)
         variant.update(filled)
         print(f"  filled top-level defaults absent from this record: {sorted(filled)}")
+    if isinstance(variant.get("aug"), dict):
+        aug_filled = {k: v for k, v in _AUG_DEFAULTS.items() if k not in variant["aug"]}
+        if aug_filled:
+            variant = dict(variant)
+            variant["aug"] = {**variant["aug"], **aug_filled}
+            print(f"  filled aug defaults absent from this record: {sorted(aug_filled)}")
     return variant
 
 

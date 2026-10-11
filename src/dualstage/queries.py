@@ -117,8 +117,14 @@ class LabelQueries(nn.Module):
 
     def __init__(self, feat_dim: int, n_slot: int, n_target: int, row: str, join: str, mode: str,
                  d: int = 256, heads: int = 4, sigma_focal_mm: float = 15.0, sigma_diffuse_mm: float = 40.0,
-                 anchor_init: str = "anatomical", anchor_spread_mm: float = 35.0) -> None:
+                 anchor_init: str = "anatomical", anchor_spread_mm: float = 35.0, series_tags: bool = False) -> None:
         super().__init__()
+        # Every-series mode (NEXT_STEPS_series_adapters.md §4.5): the `slot` argument of forward() is a (N, 2) tensor
+        # of per-series (plane_id, contrast_id) tags and the key identity is plane_emb + contrast_emb; the six-slot
+        # check does not apply. False keeps this module (and its seeded initialisation) exactly as before.
+        self.series_tags = bool(series_tags)
+        if self.series_tags and row in ("series",):
+            raise ValueError("query row 'series' is a 6-slot factorisation; not wired for every-series mode")
         if row not in ROWS:
             raise ValueError(f"query row {row!r} not in {ROWS}")
         if join not in JOINS:
@@ -127,7 +133,7 @@ class LabelQueries(nn.Module):
             raise ValueError(f"query mode {mode!r}")
         if d % heads:
             raise ValueError(f"d {d} not divisible by heads {heads}")
-        if n_target != len(TARGETS) or n_slot != len(SLOTS):
+        if n_target != len(TARGETS) or (n_slot != len(SLOTS) and not self.series_tags):
             raise ValueError("LabelQueries' anchor tables are written for the 12 TARGETS x 6 SLOTS")
         self.row, self.join, self.mode, self.d, self.heads = row, join, mode, int(d), int(heads)
         self.n_target, self.n_slot = int(n_target), int(n_slot)
@@ -142,7 +148,13 @@ class LabelQueries(nn.Module):
         else:
             n_q = len(COMPARTMENTS) if row == "compartment" else n_target
             self.q = nn.Parameter(torch.randn(n_q, d) * 0.02)
-            self.slot_emb = nn.Parameter(torch.randn(n_slot, d) * 0.02)      # slot identity on the keys
+            if self.series_tags:
+                from .series_tags import N_CONTRAST, N_PLANE
+                self.slot_emb = None
+                self.plane_emb = nn.Parameter(torch.randn(N_PLANE, d) * 0.02)       # series identity on the keys
+                self.contrast_emb = nn.Parameter(torch.randn(N_CONTRAST, d) * 0.02)
+            else:
+                self.slot_emb = nn.Parameter(torch.randn(n_slot, d) * 0.02)      # slot identity on the keys
         self.n_q = n_q
         if row == "roigrid":
             from lift3d.kouprey import ROI_NAMES, ROIS, ROUTE
@@ -194,6 +206,15 @@ class LabelQueries(nn.Module):
         self.shuffle_seed = 0
         self.stat: dict[str, float] = {}
         self.capture: list | None = None       # set to [] by probes: the study-wide rows append their attention here
+
+    def ident(self, slot: torch.Tensor) -> torch.Tensor:
+        """Key identity: slot_emb[slot] for (N,) slot ids, plane_emb + contrast_emb for (N, 2) series tags."""
+        if self.series_tags:
+            if slot.ndim != 2 or slot.shape[1] != 2:
+                raise ValueError(f"every-series mode needs (N, 2) tags, got {tuple(slot.shape)}")
+            t = slot.long()
+            return self.plane_emb[t[:, 0]] + self.contrast_emb[t[:, 1]]
+        return self.slot_emb[slot]
 
     # ------------------------------------------------------------------ controls
     def _shuffled(self, study_tok: torch.Tensor, xyz: torch.Tensor | None, ok: torch.Tensor | None,
@@ -253,7 +274,7 @@ class LabelQueries(nn.Module):
         Tokens outside every ROI, or without geometry, contribute nothing; empty voxels are 0 with coverage 0."""
         n, w_, d = x.shape
         G, R = ROI_GRID, self.roi_c.shape[0]
-        tok = (x + self.slot_emb[slot][:, None].float()).reshape(n * w_, d)
+        tok = (x + self.ident(slot)[:, None].float()).reshape(n * w_, d)
         st = study.repeat_interleave(w_)
         grid = x.new_zeros(b * R * G ** 3, d)
         cnt = x.new_zeros(b * R * G ** 3)
@@ -290,7 +311,7 @@ class LabelQueries(nn.Module):
     def _forward_study(self, x, study, slot, b, xyz, ok) -> dict[str, torch.Tensor]:
         n, w_, d = x.shape
         pos, s_max = _positions_in_study(study)
-        kk = self.k_proj(x) + self.slot_emb[slot][:, None].float()
+        kk = self.k_proj(x) + self.ident(slot)[:, None].float()
         vv = self.v_proj(x)
         L = s_max * w_
         kp = x.new_zeros(b, s_max, w_, d); vp = x.new_zeros(b, s_max, w_, d)

@@ -83,7 +83,8 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
                     sequential: bool = False,
                     batch: int = 4, log=print, tta: bool = False,
                     probes: list | None = None, knn: bool = False, cache_builder=None,
-                    rank_scope: str = "chunk", tta_by_system: dict | None = None):
+                    rank_scope: str = "chunk", tta_by_system: dict | None = None,
+                    devices: list | None = None):
     """-> (study_ids, {system: rank_matrix}) for several StudyNetV2 packages at once.
 
     ``cache_builder`` replaces ``build_cache`` (same signature and return) for each chunk; None keeps
@@ -108,6 +109,12 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
 
     Each system's value is the mean of its own members' per-column ranks, matching how the OOF
     blend that chose the weights was pooled; combining *across* systems is left to the caller.
+
+    ``devices`` (docs/analysis_d4_blend.md 5.1): members are dealt round-robin across these devices and each device
+    runs its own members in a thread, concurrently, on the shared chunk decode. None (default) = every visible CUDA
+    device when ``dev`` is CUDA (Kaggle's NvidiaTeslaT4 shape is T4 x2), else ``[dev]``. A member's predictions do
+    not depend on which device ran it (per-member deterministic, fingerprint-checked on its own device), so this
+    changes wall-clock only. ``dev`` stays the device for probes / kNN / the latent member.
     """
     from rsna_baseline import config
     from rsna_baseline.config import TARGETS
@@ -174,6 +181,13 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
             merged.update(acc_i)
         return studies_ref, merged
 
+    if devices is None:
+        n_cuda = torch.cuda.device_count() if dev.type == "cuda" else 0
+        devices = [torch.device(f"cuda:{i}") for i in range(n_cuda)] if n_cuda >= 2 else [dev]
+    devices = [torch.device(d) for d in devices]
+    log(f"devices: {[str(d) for d in devices]} (torch sees {torch.cuda.device_count()} CUDA device(s))")
+    dev_of: dict = {}                  # member id -> device it was built, fingerprinted and run on
+
     t0 = time.time()
     loaded = {}
     sil_cache: dict = {}
@@ -188,8 +202,10 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
             log(f"{name}: restricted to folds {sorted(int(m['fold']) for m in members)} "
                 f"of {len(man['members'])}")
         for m in members:
-            mod = infer_v2.build_member(pkg / m["file"], m["config"], dev)
-            _check_fingerprint(mod, dev, m, log)
+            mdev = devices[len(dev_of) % len(devices)]
+            mod = infer_v2.build_member(pkg / m["file"], m["config"], mdev)
+            _check_fingerprint(mod, mdev, m, log)
+            dev_of[m["id"]] = mdev
             mods.append((m, mod))
         loaded[name] = (man, mods)
     log(f"readied {sum(len(v[1]) for v in loaded.values())} member(s) in {time.time()-t0:.0f}s")
@@ -274,7 +290,7 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
             t_g = time.time()
             geom = xview_deploy.geometry_for_chunk(block, slot_map, lat_map, M, ND, log=log)
             for mid, xcfg in xv_members.items():
-                xgeo_of[mid] = xview_deploy.DeployXgeo(geom, xcfg, dev)
+                xgeo_of[mid] = xview_deploy.DeployXgeo(geom, xcfg, dev_of[mid])
             log(f"  xview geometry for {len(xgeo_of)} member(s) in {time.time() - t_g:.0f}s")
 
         for name, pkg, man_s in sil_picked:
@@ -292,6 +308,7 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
             per_member[name][name][c0:c0 + len(block)] = \
                 pd.DataFrame(ps).rank(pct=True).to_numpy() if rank_scope == "chunk" else ps
 
+        jobs = []                      # (system, member, model, META, k_eval, views)
         for name, (man, mods) in loaded.items():
             # Metadata is normalised with each package's OWN frozen training statistics.
             META = infer_v2.apply_meta(raw, M, man["meta_stats"])
@@ -314,14 +331,31 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
                         + ("  (k-only: this system carries per-token geometry)"
                            if pol is infer_v2.TTA_VIEWS_K_ONLY else ""))
             for m, mod in mods:
-                p = infer_v2.predict_member(mod, C, ND, META, M, idx, dev,
+                jobs.append((name, m, mod, META, k_eval, views))
+
+        def _run_device(d, dev_jobs):
+            for name, m, mod, META, k_eval, views in dev_jobs:
+                p = infer_v2.predict_member(mod, C, ND, META, M, idx, d,
                                             k_eval=k_eval, batch=batch, n_target=n_t,
                                             tta=tta, tta_views=views,
                                             precision=precision
                                             or m["config"].get("precision", "fp32"),
                                             xgeo=xgeo_of.get(m["id"]))
+                # each member owns its own array: concurrent device threads never write the same memory
                 per_member[name][m["id"]][c0:c0 + len(block)] = \
                     pd.DataFrame(p).rank(pct=True).to_numpy() if rank_scope == "chunk" else p
+
+        by_dev = {str(d): (d, [j for j in jobs if dev_of[j[1]["id"]] == d]) for d in devices}
+        t_m = time.time()
+        if len(devices) == 1:
+            _run_device(*by_dev[str(devices[0])])
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=len(devices)) as ex:
+                futs = [ex.submit(_run_device, d, js) for d, js in by_dev.values() if js]
+                for f in futs:
+                    f.result()         # re-raises a member's exception (non-finite guard, OOM) in this thread
+        log(f"  members: {len(jobs)} on {len(devices)} device(s) in {time.time() - t_m:.0f}s")
 
         for fp in fps:
             tp = time.time()
@@ -333,9 +367,10 @@ def predict_systems(dev, want: list, base="/kaggle/input", chunk: int = CHUNK_ST
             man_w, mods_w = loaded["wmil"]
             META_w = infer_v2.apply_meta(raw, M, man_w["meta_stats"])
             for m, mod in mods_w:
-                dm = knn_mem[m["id"]].to(dev)
+                mdev = dev_of[m["id"]]
+                dm = knn_mem[m["id"]].to(mdev)
                 knn_raw[m["id"]][c0:c0 + len(block)] = knn_member_scores(
-                    mod, C, ND, META_w, M, idx, dev, dm, k_eval=int(kman["k_eval"]),
+                    mod, C, ND, META_w, M, idx, mdev, dm, k_eval=int(kman["k_eval"]),
                     batch=batch, topk=int(kman["topk"]), k=int(kman["k"]))
                 del dm
                 if dev.type == "cuda":

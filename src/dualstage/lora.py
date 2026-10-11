@@ -116,3 +116,60 @@ def param_groups(model: nn.Module, lr: float, lr_ratio: float = 16.0) -> list[di
     if b_params:
         groups.append({"params": b_params, "lr": lr * lr_ratio, "name": "lora_B"})
     return groups
+
+
+class FactorLoRALinear(nn.Module):
+    """``nn.Linear`` plus a low-rank update whose up-projection is chosen per ROW by two series tags.
+
+    ``out = base(x) + s * (B_plane[p] + B_contrast[c]) @ (A @ x)`` with ``A (r, in)`` shared, every ``B (out, r)``
+    zero-initialised (so the layer is exactly ``base`` at step 0) and ``s = alpha / sqrt(r)``. Contrast id
+    ``n_contrast`` means "no contrast adapter" (NEXT_STEPS_series_adapters.md §4.6: OTHER gets the plane one only).
+
+    Unlike ``LoRALinear`` the base weight is NOT frozen here: these adapters sit on top of zorse's partial fine-tune.
+
+    The per-row tags arrive through ``self.tags`` (a ``(M, 2)`` long tensor, M = leading dim of ``x``), set by the
+    caller IMMEDIATELY before the block runs and inside the same (checkpointed) function, so recomputation under
+    activation checkpointing sees the same tags (memory `stateful-adapter-checkpointing`). A missing or stale tag
+    tensor raises instead of silently reusing the previous batch's.
+    """
+
+    def __init__(self, base: nn.Linear, r: int, alpha: float, n_plane: int, n_contrast: int) -> None:
+        super().__init__()
+        self.base = base
+        self.r, self.n_plane, self.n_contrast = r, n_plane, n_contrast
+        self.scaling = alpha / math.sqrt(r)
+        self.flora_A = nn.Parameter(torch.empty(r, base.in_features))
+        nn.init.kaiming_uniform_(self.flora_A, a=math.sqrt(5))
+        self.flora_Bp = nn.Parameter(torch.zeros(n_plane, base.out_features, r))
+        self.flora_Bc = nn.Parameter(torch.zeros(n_contrast, base.out_features, r))
+        self.tags: torch.Tensor | None = None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        tags = self.tags
+        if tags is None or tags.shape[0] != x.shape[0]:
+            raise RuntimeError(f"FactorLoRALinear: tags {None if tags is None else tuple(tags.shape)} do not match "
+                               f"input rows {x.shape[0]}; set them right before the block runs")
+        bc = torch.cat([self.flora_Bc, self.flora_Bc.new_zeros(1, *self.flora_Bc.shape[1:])], 0)  # + "none" row
+        b_row = self.flora_Bp[tags[:, 0]] + bc[tags[:, 1]]                                        # (M, out, r)
+        h = x @ self.flora_A.T.to(x.dtype)                                                        # (M, T, r)
+        delta = torch.einsum("mtr,mor->mto", h, b_row.to(x.dtype))
+        return self.base(x) + delta * self.scaling
+
+
+def apply_factor_lora(blocks, r: int, alpha: float, n_plane: int, n_contrast: int,
+                      targets: tuple[str, ...] = DEFAULT_TARGETS) -> list[FactorLoRALinear]:
+    """Wrap matching ``nn.Linear`` children of each block in ``blocks``. -> the wrapped modules, in order."""
+    out: list[FactorLoRALinear] = []
+
+    def walk(mod: nn.Module) -> None:
+        for name, child in list(mod.named_children()):
+            if isinstance(child, nn.Linear) and name in targets:
+                w = FactorLoRALinear(child, r, alpha, n_plane, n_contrast)
+                setattr(mod, name, w)
+                out.append(w)
+            else:
+                walk(child)
+
+    for blk in blocks:
+        walk(blk)
+    return out

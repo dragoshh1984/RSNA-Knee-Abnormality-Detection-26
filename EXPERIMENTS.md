@@ -7082,3 +7082,460 @@ control (`tuco-tuco`).
 - 2026-10-05 16:19 `kaluta-f1` (promoted ±3 jitter, fold 1): **0.8690 @ep16** vs zorse fold 1 0.8652 @ep18 (**+0.0038**);
   train at best 0.9267 vs 0.9365, train−val gap +0.058 vs +0.071; validation held about +0.003 above zorse through ep24.
   Folds so far: f0 +0.0013, f1 +0.0038. kaluta-f2 started.
+
+### 2026-10-05 18:30 — `pika` queued (user): zorse with the centre slice in all 3 channels (`--mono-slice`), fold 0
+
+Question: do the k−1 / k+1 neighbour channels of the (k−1, k, k+1) RGB triplet help, or is a single slice (the
+AnyMC3D paper's input: "comparable" per its App. A2) as good? `--mono-slice` in `train_v2_folds.py` overwrites the
+neighbour channels with the centre slice after loading, in training AND evaluation (`mono_slice()`; identity when off,
+verified). Triplet centres, augmentation, geometry and everything else are unchanged, so `pika` = the exact zorse-f0
+command + one flag. Control **zorse-f0 0.8778** (same-recipe replay ningbing 0.8760, so ~0.002 noise). Queue v7
+(`outputs/kouprey/queue_v7.sh`) runs it right after the running kaluta-f2, then kaluta-f3/f4 and the rest of v6.
+Deploy note: if it were adopted, `infer_v2` needs the same switch (not added yet).
+- 2026-10-05 18:45 `kaluta-f2` (promoted ±3 jitter, fold 2): **0.8912 @ep20** vs zorse fold 2 0.8908 @ep16 (**+0.0004**);
+  train at best 0.9333 vs 0.9377, gap +0.042 vs +0.047; it held ~+0.005–0.007 above zorse at matched epochs 19–26 (plateau).
+  Folds so far: f0 +0.0013, f1 +0.0038, f2 +0.0004 (3/3 positive, mean +0.0018). `pika` (mono-slice) started next.
+
+## 2026-10-05 — `pika`: centre slice in all 3 channels instead of the k−1/k/k+1 triplet (user request)
+- **What / why:** the user asked whether the RGB triplet (slices k−1, k, k+1 into the 3 channels) matters, or whether the
+  same image in all 3 channels does as well. `pika` = the exact zorse fold-0 command (DINOv2-B, last 9 blocks @ 8e-6,
+  anchored queries, EMA 0.999, seed 2026, published v2 labels, frozen report-hash fold 0) + `--mono-slice`
+  (`train_v2_folds.mono_slice`: channel 1 of each triplet expanded to 3, train AND eval). Control: `zorse` fold 0.
+- **Result:** best **0.8771 @ep18** (train 0.9330, gap 0.0559), early stop ep28 (last 0.8663). zorse fold 0: 0.8778 @ep15
+  (train 0.9283, gap 0.0506). **Δ −0.0007**, inside the ~0.002 same-recipe noise (ningbing replay −0.0018). Hard
+  0.7425 vs 0.7354 (+0.0071), typical 0.8878 vs 0.8897 (−0.0019). Curves tracked within 0.003 from ep13 on; pika
+  trailed by ~0.009 at ep7–9 and caught up.
+- **Reading:** on fold 0 the model does not measurably use the neighbouring-slice channels: a single slice per triplet
+  position carries the same ranking. Not a gain, so not promoted; one fold, one seed. If wanted, the cheap follow-up is
+  using the 2 freed channels for something else (e.g. a different series or a wider slice spacing) rather than a 5-fold
+  replication of a null.
+- Registered: `models/pika/` (scores.json, preds_val.csv, report.html).
+
+## 2026-10-05 — `zebu` (grouped series adapters, NEXT_STEPS_series_adapters.md): COLLAPSED — adapter lr too high; rerun as `dorcopsis`
+- **Config:** exact zorse fold-0 command + `--factor-lora-r 8 --factor-lora-alpha 16 --factor-lora-lr 1e-4
+  --factor-lora-lr-ratio 16` (plan §4.6 starting values, flagged there as untuned). Seed 2026, published v2 labels.
+- **What happened:** ep1 val 0.7265 / train 0.7770 (zorse ep1 0.7257 / 0.7569), ep2 0.6909 / 0.5653, ep3 0.5695 /
+  0.5958 (zorse ep3 0.7775 / 0.8037). Step grad norm decayed to ~0.3 (zorse ~3-5 at the same steps). Killed at ep3 to
+  free the GPU. One allocator OOM-retry was logged at 21:10 (non-fatal; zorse already peaks ~31.6 of 32.6 GB).
+- **Forensics (CPU, ep1 best.pt, one study x 6 slots):** ‖ΔW·x‖/‖W·x‖ per wrapped layer = 0.9-13%, typically 3-5% on
+  qkv/fc1/fc2 and 7-13% on proj, after ONE warm-up epoch (lr at ~0.3 of peak). The B lr 1.6e-3 is 200x the encoder's
+  8e-6 and the update is further scaled by alpha/sqrt(r) = 5.66, so as warm-up proceeds the adapters overwhelm the
+  pretrained representation. Smoke tests (step-0 identity, ckpt grads, wrong-tag probe) had all passed: the wiring is
+  right, the step size is wrong.
+- **Verdict:** none — plumbing. Next: `dorcopsis` = zebu at adapter lr 1e-5 (B 1.6e-4), queued right after
+  `reedbuck`; `tapeti` re-queued at the same lower lr. If dorcopsis still drifts, the next lever is scale (alpha 16 ->
+  4) or B lr ratio 16 -> 1.
+- Also: `reedbuck` / `tapeti` training cap lowered 8 -> 6 series per study per step (memory: cap 8 = 1.33x zorse's
+  activations on a card zorse already nearly fills); eval uses every series.
+
+## 2026-10-05 — `reedbuck`: zorse on every series (all-series cache, tag embeddings, no adapters)
+- **Config:** exact zorse fold-0 command + `--cache cache/dualstage_allseries_336px --series-set all --series-cap 6`
+  (cap lowered from the plan's 8: memory). Series identity = plane_emb + contrast_emb from `series_tags_v1`; base
+  readout = mean within (plane, contrast) cell then mean over cells; anchored queries read every series by geometry
+  (`cache/lift3d_manifest_allseries`, 41 of 24,371 series without usable pose). Seed 2026, published v2 labels.
+- **Result:** best **0.8778 @ep14** (train 0.9265, gap 0.0486), early stop ep24 (patience 10). zorse fold 0: 0.8778
+  @ep15 (train 0.9283, gap 0.0506). **Δ 0.0000.** Hard 0.7386 vs 0.7354 (+0.0032), typical 0.8889 vs 0.8897
+  (−0.0008). Val tracked zorse within ~0.0015 at every epoch 1-23.
+- **Stratified (plan §5):** fold-0 holdout studies that GAINED at least one series (420): reedbuck 0.8677 vs zorse
+  0.8682 (−0.0005); studies with none (461): 0.8828 vs 0.8820 (+0.0008). The extra series do not help the studies
+  that have them, so this is not a gain hidden by averaging.
+- **Reading:** feeding the extra 4,241 series through the same encoder + shared readout neither helps nor hurts on
+  fold 0. Consistent with the prior Gate #0 (trained models lean little on non-FS series). It ran clean (no OOM, no
+  instability). Next on this axis: `tapeti` (every series + grouped adapters, so the encoder can treat contrasts
+  differently) and `petaurus` (same as reedbuck at patience 20, user request).
+
+## 2026-10-06 — `dorcopsis`: grouped series adapters at 10x lower lr — trains cleanly, matches/edges zorse, PROMOTED
+- **Config:** exact zorse fold-0 command + `--factor-lora-r 8 --factor-lora-alpha 16 --factor-lora-lr 1e-5
+  --factor-lora-lr-ratio 16 --patience 20 --resume`, run under the queue's collapse watchdog. Seed 2026, v2 labels.
+- **Result:** best **0.8791 @ep18** (train 0.9095, gap 0.0303; EMA weights selected), stopped at ep38 (last 0.8682).
+  zorse fold 0: 0.8778 @ep15 (train 0.9283, gap 0.0506). **Δ +0.0013** (noise ~0.002). Hard 0.7351 vs 0.7354,
+  typical 0.8909 vs 0.8897.
+- **Curve:** ahead of zorse at ep1-6 (+0.004 to +0.029), behind at ep7-14 (−0.002 to −0.005), level at ep16 and
+  ahead from ep17; at zorse's last logged epoch (25) 0.8787 vs 0.8695. Train AUC rose more slowly than zorse's
+  throughout, so the train/val gap stayed ~2/3 of zorse's: the adapters act like a mild regulariser on fold 0.
+- **Adapter health:** B RMS grew smoothly 0.0003 (ep1) -> ~0.012 (ep18) for all six groups, step grad norm matched
+  zorse's; no watchdog trigger. Contrast with `zebu` (lr 1e-4): collapsed at ep2-3. The fix was the step size only.
+- **Decision:** within noise of zorse -> PROMOTED per the user's rule ("if dorcopsis is even close to zorse promote it
+  to submission"): dorcopsis-f1..f4 (same flags) -> `dorcopsis-cv5` -> `outputs/smoke_runs/adapter_submit_chain.sh`
+  (package, CPU parity, code-dataset refresh, push, gate, submit once). Deploy path verified: `infer_v2.build_member`
+  rebuilds the factor-LoRA member from the checkpoint recipe, CPU parity max|Δp| 4.2e-6 on 20 holdout studies.
+  Not a gain claim: that needs the 5-fold OOF vs zorse-cv5 (0.8768).
+- **2026-10-06 07:51 `dorcopsis-f1` (fold 1, promoted ladder):** best **0.8684 @ep23** vs zorse fold 1 0.8652 @ep18
+  (**+0.0032**; fold 1 is the known hot fold, ~40% inflation of deltas). Stopped ep43 (patience 20). Same shape as fold 0:
+  ahead early, −0.004 at ep9-12, level at ep15, ahead from ep16; at zorse's last logged epoch (28) 0.8647 vs 0.8544.
+  Fold 2 started 07:52.
+- **2026-10-06 12:13 `dorcopsis-f2` (fold 2):** best **0.8921 @ep22** vs zorse fold 2 0.8908 @ep16 (**+0.0013**),
+  stopped ep42. Same shape again: ahead early (+0.017 to +0.027 at ep2-4), −0.002 to −0.004 at ep8-15, level at ep16-17,
+  new bests through ep22 while zorse fell (ep26: 0.8898 vs 0.8805). Three folds now +0.0013 / +0.0032 / +0.0013 —
+  same sign every fold, each inside the ~0.002 noise. Fold 3 started 12:14.
+- **2026-10-06 ~16:10 `dorcopsis-f3` (fold 3):** best **0.8798 @ep18** vs zorse fold 3 0.8759 @ep15 (**+0.0039**),
+  stopped ep38. Same shape: ahead early, −0.002 to −0.004 at ep9-10, ahead from ep12; at zorse's last logged epoch (25)
+  0.8759 vs 0.8657. Four folds now +0.0013 / +0.0032 / +0.0013 / +0.0039 (mean +0.0024, 4/4 positive). Fold 4 started.
+
+## 2026-10-06 20:38 — `dorcopsis-cv5`: 5-fold result — +0.0026 OOF over zorse-cv5, 5/5 folds, +0.0100 on the hard cohort
+| fold | dorcopsis | zorse | Δ |
+|---|---|---|---|
+| 0 | 0.8791 | 0.8778 | +0.0014 |
+| 1 | 0.8684 | 0.8652 | +0.0032 |
+| 2 | 0.8921 | 0.8908 | +0.0013 |
+| 3 | 0.8798 | 0.8759 | +0.0039 |
+| 4 | 0.8793 | 0.8764 | +0.0029 |
+| **CV mean ± sd** | **0.8797 ± 0.0075** | 0.8772 ± 0.0082 | **+0.0025** |
+| **OOF (rank-pooled)** | **0.8794** | 0.8768 | **+0.0026** |
+| hard cohort (441) | 0.7272 | 0.7172 | **+0.0100** |
+| typical | 0.8926 | 0.8914 | +0.0012 |
+- **Statistics:** paired t over the 5 fold deltas = 4.9 (df 4); with the Nadeau–Bengio correction for overlapping
+  training sets (variance × (1/5 + 0.25)) t ≈ 3.3, p ≈ 0.03 two-sided. One seed per arm, so seed noise (~0.002 per fold
+  measured on fold 0) is inside these per-fold deltas but not separately estimated.
+- **Patience confounder: RESOLVED (20:50).** Replaying every dorcopsis fold curve with patience 10 selects the SAME best
+  epoch and score as patience 20 on 5/5 folds (bests at 18/23/22/18/25; patience 10 would have stopped at 28/33/32/28/35).
+  So patience 20 bought nothing and cost ~10 epochs (~1 h) per fold; the +0.0026 OOF is not a horizon effect on
+  dorcopsis' side. (zorse's own curves end at its patience-10 stop, so a later zorse peak cannot be excluded from data.)
+- **Mechanism read:** consistently slower overfitting (train/val gap ~1/2-2/3 of zorse's at matching epochs on every
+  fold) and later, higher peaks; the gain concentrates in the hard cohort (+0.0100 vs +0.0012 typical).
+- **Next:** adapter submission chain fired at 20:38 (package / CPU parity / code refresh / push / gate / submit once).
+  Pre-registered LB = 0.8794 + 0.0662 (zorse's offset) = **0.9456**; zorse x5 solo scored 0.943.
+
+## 2026-10-06 20:50 — patience back to 10 (user: "Was it worth to raise early stopping to 20? If not go back to 10")
+Answer: not worth it — identical selected checkpoint on 5/5 dorcopsis folds, +10 epochs each. desman (running, epoch 2,
+`--patience 20 --resume`) switched to patience 10 via `outputs/kouprey/queue_v17.sh`: waits for the next resume.pt,
+kills the python by PID, lets v16 exit (desman was its last item), relaunches the identical command with `--patience 10`
+appended (argparse last-wins), appending to `outputs/kouprey/desman.log`. Default for new arms: patience 10.
+
+
+## 2026-10-06 21:22 — dorcopsis follow-up submissions (user: "submit those 2 without waiting for the lb score")
+Chain `outputs/smoke_runs/dorcopsis_followup_chain.sh` (log `outputs/dorcopsis_followup.log`); both notebooks built from
+`notebook_dorcopsissolo`, each gated on its own Kaggle log, each submitted once and confirmed in the list.
+| tag | what | cost | gate | submitted | pre-registered |
+|---|---|---|---|---|---|
+| [DORCOPSIS-SOLO] 56887588 | dorcopsis x5, no TTA | 30 units ~1.8 h | 5 members, 5 fp, 0 nulls | 20:54 | 0.9456 (vs zorse x5 solo 0.943) |
+| [DORCOPSIS-TTA] | same weights, k-only TTA [(10,none),(6,none)] | 80 units ~4.7 h | + policy line present | 21:07 | ~0.947-0.948 |
+| [DORCOPSIS-TRI] | dorcopsis .40 + phascogale .30 + wmil .30, no TTA (= ZORSE-TRI with zorse->dorcopsis) | 90 units ~5.3 h | 5 dorcopsis members, 15 fp, 0 nulls | 21:22 | 0.9475 (vs ZORSE-TRI 0.947); OOF 0.8855 vs 0.8844, 5/5 folds |
+TRI was submitted BEFORE dorcopsis' own offset was measured (deliberate, user time constraint) - read it together with the solo.
+
+## 2026-10-06 22:43 — `desman`: zorse recipe on the MRI-CORE backbone, fold 0 — 0.8393 vs zorse 0.8778 (first run)
+Command: queue v16 → v17 (`--backbone mricore:cache/external/mri_core/mricore_vitb16_timm.pt --unfreeze-last 9 --lr-encoder 8e-6
+--epochs 60 --resume --folds 0`, patience 20 → 10 at epoch 3 via resume). Seed 2026, labels report_labels_v2, 24-slice 336 px cache.
+- Best **0.8393 @ep17** (train 0.9556, gap 0.1162); hard 0.6664 / typical 0.8535.
+  zorse f0: 0.8778 @ep15 (train 0.9283), hard 0.7354 / typical 0.8897. Δ −0.0385 overall.
+- Curve: level with zorse to epoch 3 (0.7771 vs 0.7775), then falls behind from epoch 4; train AUC matched or exceeded zorse's at
+  every epoch while val plateaued ~0.838 from epoch 13 — fits the training studies as well, transfers worse. Last val 0.8323 @ep27.
+- 322 s/epoch; 15-23.5 GB GPU; 1 skipped step at epoch 1/3 (zorse also skips 1 at epoch 1); no NaN/OOM.
+- Checks cleared: backbone loaded (63.79M trainable / 22.30M frozen); input normalisation = ImageNet on [0,1], MRI-CORE's own
+  fine-tune convention (`src/dualstage/mricore_encoder.py`). NOT yet checked: encoder lr (8e-6 was tuned for DINOv2; parked
+  `ocelot` = same at 2e-5), gradient flow per block, layer-wise lr decay. Plumbing measurement, not a verdict on the backbone.
+
+## 2026-10-06 23:40 — queue v18: ideas from the d4-blend analysis (`docs/analysis_d4_blend.md`) + DINOv3 / CoAtNet backbones
+User: "take the next step from the analysis and queue some stuff ... newer families of models and backbones and other
+tricks ... a dorcopsis with the jitter regularization compared on fold0 with dorcopsis and zorse" + "We should also try
+dinov3 b with dorcopsis as well". All fold 0, seed 2026, report_labels_v2, patience 10, collapse watchdog, smoke-gated.
+| arm | what (diff vs control) | control(s) | why |
+|---|---|---|---|
+| `huemul` | dorcopsis + `--slice-aug-from-epoch 1 --slice-jitter 3` | dorcopsis f0 0.8791, zorse f0 0.8778, kaluta (zorse+jitter) f0 0.8791 | user; jitter flattened zorse's plateau |
+| `shapo` | dorcopsis recipe on **DINOv3-B** (`vit_base_patch16_dinov3.lvd1689m`) at `--encoder-img 384` | dorcopsis f0 0.8791 | user; new backbone under the adapters |
+| `shou` | zorse recipe on DINOv3-B @384 | zorse f0 0.8778 | isolates the backbone without adapters. Retests v3-dinobase-frozen6 (CLS family, -0.021 vs DINOv2-B at 336 px / 441 tokens) with the untested **token-pitch** fix: 384 px -> 24x24 = the same grid and tissue per token as DINOv2-14 @336 |
+| `dama` | zorse readout (anchored queries, EMA) on **CoAtNet-RMLP-2 @384, in12k** (`cnn:...@16`, 24x24 stride-16 tokens), full FT @3e-5 (their recipe), `--grad-ckpt` | zorse f0 0.8778; grison (CoAtNet-1 @336, window-MIL) 0.8617 | the family that carries the public 0.943 stack (single model 0.924 public) |
+| `mara` | dorcopsis with `--xv-lq-join reweight` = per-finding triplet attention (beta-init-0 bias from the anchored token scores) | dorcopsis f0 0.8791 | our analogue of Raptor's per-finding attention ("matters more than anything else" per its author) |
+Eval-only, before the arms: `scripts/view_probe.py` on zorse f0 and dorcopsis f0 through the DEPLOY path (k6 must reproduce
+preds_val.csv): k=6/10/16/22 (dense) and reversed-triplet TTA (`infer_v2.reverse_triplet`, geometry-safe), all combos.
+
+Code changes (all default-off / byte-identical for existing models unless noted):
+- `v2model.StudyNetV2(encoder_img=)` + `--encoder-img`: bilinear resize right before the encoder; hand-rolled block loop now
+  supports timm Eva (DINOv3: `_pos_embed` -> (tokens, rope), `blk(t, rope=)`), verified bit-exact vs `forward_features`
+  (max diff 0.0, DINOv3 @384 and DINOv2 @336). Carried in best.pt / config / manifest; `build_member` reads it.
+- `CnnPatchEncoder.set_grad_checkpointing`; `--grad-ckpt` now honoured outside the LoRA path (it was silently ignored).
+- `infer_v2.reverse_triplet` (geometry-safe view; refusals for anchored arms now exempt geometry-safe transforms).
+- **Time optimisation, default ON**: `kaggle_v2.predict_systems(devices=None)` deals members round-robin over every visible
+  CUDA device and runs them in concurrent threads (Kaggle T4 x2); logs the device count. Parity script
+  `scripts/multidevice_parity.py` (cuda:0 vs cuda:0+cpu on the 3 sample studies) runs in the queue. NOT yet in the Kaggle
+  code dataset (rsna-knee-code) -- needs a refresh + dry run before the next submission.
+- Zorse view probe regression check: k6 reproduced the recorded fold-0 score exactly (0.8778).
+
+## 2026-10-06 23:19 — LB: [DORCOPSIS-SOLO] 56887588 = 0.943 (zorse x5 solo 0.943)
+- Pre-registered 0.9456 (OOF 0.8794 + zorse offset 0.0662); actual **0.943**. **Measured dorcopsis offset +0.0636**
+  (zorse +0.0662, family range +0.0626...+0.0806). The +0.0026 OOF gain over zorse did not reach the LB: the offset fell by
+  the same 0.0026, the lockstep seen across 56351610 -> 56410381 -> 56443375 (local +0.0045, LB +0.000).
+- Re-predictions with the measured offset: [DORCOPSIS-TTA] ~0.943 + ~0.002 = ~0.945; [DORCOPSIS-TRI]
+  0.8855 + (0.4*0.0636 + 0.3*0.0711 + 0.3*0.0763) - 0.0087 = **0.9465** (pre-registered 0.9475 with the assumed offset).
+- Plain reading: adapters are a real local gain (5/5 folds, p~0.03) that the radiologist-read LB cannot see at 0.001
+  resolution. Not a reason to drop the architecture (user's direction); the LB test that can resolve it is the blend.
+
+## 2026-10-07 03:21 — `huemul` (dorcopsis + slice jitter ±3), fold 0: 0.8816 @ep24 vs dorcopsis 0.8791
+Command: queue v18 -> v20, `$BASE $V2B $FT $FL1 --xv-lq-join add --epochs 60 --patience 10 --resume --folds 0 --slice-aug-from-epoch 1
+--slice-jitter 3` (= dorcopsis fold-0 command + the jitter flags; patience 10 vs dorcopsis' 20, shown not to matter).
+- Best **0.8816 @ep24** (train 0.9318, gap 0.0503); hard 0.7407 / typical 0.8942.
+  dorcopsis f0: 0.8791 @ep18 (hard 0.7351 / typical 0.8909). Δ +0.0025 overall, +0.0056 hard.
+  zorse f0 0.8778 (+0.0038); kaluta = zorse + jitter f0 0.8791 (+0.0025).
+- Curve: lagged dorcopsis by ~0.005 at ep5-6 (harder train signal: train 0.855 vs 0.867), level by ep9, ahead at every epoch from ep12
+  (+0.0009 ... +0.0049 at ep22); val flat 0.880-0.882 over ep16-24 while dorcopsis peaked at ep18 and declined. Same "flatter plateau"
+  signature jitter gave zorse (kaluta), now on top of the adapters.
+- Reading: one fold, one seed. +0.0025 is above the ~0.002 same-recipe noise and below the +0.004 ladder bar. Promotion is the user's call.
+
+## 2026-10-07 03:24 — LB: [DORCOPSIS-TTA] 56887884 = 0.944 (solo 0.943)
+k-only TTA [(10,none),(6,none)], same weights. +0.001 LB over the solo; implied offset vs no-TTA OOF +0.0646. Fold-0 view probe had k10
+at +0.0015 over k6 locally, so ~2/3 of the local view gain shows at LB resolution (one 0.001 step; not separable from noise).
+
+## 2026-10-07 04:13 — LB: [DORCOPSIS-TRI] 56888158 = 0.947 (ties ZORSE-TRI 56488108)
+- dorcopsis .40 + phascogale .30 + wmil .30, no TTA. Blend OOF 0.8855 (+0.0011 over ZORSE-TRI, 5/5 folds). Pre-registered 0.9475
+  (assumed zorse offset), re-predicted 0.9465 after the solo measured dorcopsis at +0.0636. Actual **0.947**.
+- Size-corrected rule check: weighted member offsets 0.0697 -> implied 3-system bias **+0.0082** (earlier 3-system points
+  +0.0092, +0.0081). The rule keeps holding to ~0.001.
+- Day summary (all three dorcopsis submissions): solo 0.943 (= zorse solo), +TTA 0.944, TRI 0.947 (= best). The adapters' local
+  gain (+0.0026 solo OOF, +0.0011 blend OOF) does not show on the LB; nothing lost either.
+
+## 2026-10-07 06:07 — `shapo` (dorcopsis recipe on DINOv3-B @384), fold 0: 0.8678 @ep14 vs dorcopsis 0.8791
+- Best **0.8678 @ep14** (train 0.9494, gap 0.0816); hard 0.7187 / typical 0.8809
+  (dorcopsis f0 0.7351 / 0.8909). Δ −0.0113 overall, −0.0164 hard. 426 s/epoch (~20% slower), 21.8-23.8 GB (29 GB peak at start).
+- Curve: train identical to dorcopsis for 3 epochs, then fitting faster every epoch (0.885 vs 0.867 @ep6, 0.949 vs 0.899 @ep14); val
+  0.005-0.019 behind throughout; peak @ep14 then steady decline to 0.858 while train reached 0.983. Same signature as the 336 px DINOv3
+  run (v3-dinobase-frozen6: "same fit, worse transfer"), at half its deficit (-0.0113 vs -0.021 vs its control).
+- Checks cleared: bit-exact Eva block loop vs forward_features; smoke passed; adapters attached (36 layers, 3.373M); no NaN/OOM.
+- Reading: the token-pitch hypothesis explains about half the old gap; the remainder looks like overfitting / forgetting of the
+  pretrained features under 9 unfrozen blocks at 8e-6. Next formulations: unfreeze-last 6 or lr-encoder 4e-6 (DINOv3 at 384), or
+  DINOv3 frozen + adapters only. shou (zorse recipe, no adapters) running next isolates the backbone.
+
+## 2026-10-07 08:48 — `shou` (zorse recipe on DINOv3-B @384, no adapters), fold 0: 0.8564 @ep19 vs zorse 0.8778
+- Best **0.8564 @ep19** (train 0.9605, gap 0.1041); hard 0.7104 / typical 0.8689
+  vs zorse f0 0.8778 (hard 0.7354 / typical 0.8897). Δ −0.0214. 345 s/epoch, 25-31 GB (allocator cache).
+- Level with zorse for 2 epochs, behind from ep3 (~0.02-0.025 throughout), train matched then ahead; peak ep19, slow decline.
+- **2x2 read (fold 0, one seed each):** DINOv2 -> DINOv3 costs −0.0214 without adapters (shou vs zorse) and −0.0113 with them
+  (shapo vs dorcopsis). The old 336 px CLS-family run cost −0.021, so **token pitch (384 px) explains none of the gap on its own**;
+  the grouped adapters halve it, consistent with them limiting how far the shared weights drift from pretraining.
+- Next DINOv3 formulation (not queued; user's call): adapters + `--unfreeze-last 6` or `--lr-encoder 4e-6`, or frozen encoder +
+  adapters only. First runs = measurements, not verdicts.
+
+## 2026-10-07 12:21 — `mara` (dorcopsis, `--xv-lq-join reweight`), fold 0: 0.8715 @ep25 vs dorcopsis 0.8791
+- Best **0.8715 @ep25** (train 0.9517); hard 0.7275 / typical 0.8823. Δ −0.0076 vs dorcopsis.
+- Identical to dorcopsis for 2 epochs (beta init 0), behind from ep3 (−0.012 @ep4), then a steady −0.005..−0.009 at matching epochs;
+  later peak (ep25 vs 18). One skipped step at ep33.
+- Confound to name: reweight REPLACES the additive anchored-query join (dorcopsis uses `add`), so this arm swaps two things - it adds
+  per-finding triplet attention AND drops the query-logit term. The cleaner test is add + per-finding attention together (needs a
+  join that keeps both; not implemented). First run = measurement, not a verdict.
+- dama (next) halted at its v20 smoke on a second `encoder.blocks` lookup (train_v2_folds xv grad-norm diagnostic); fixed, resumed.
+
+## 2026-10-07 12:39 — dama unblocked (queue v20 HALT -> fixed -> resumed, 3 fixes)
+1. `train_v2_folds.py` xv grad-norm diagnostic read `model.encoder.blocks` -> cnn: encoders count the whole trainable encoder.
+2. Eval OOM (fp32, all triplets, CoAtNet-2 @384 next to optimizer + EMA): `StudyNetV2._encode` now encodes cnn: inputs in
+   24-image chunks under no-grad (verified chunked == single pass, max diff 0.0, for CoAtNet / DINOv2 / DINOv3); `predict`
+   halves a batch on OOM and retries outside the except block (the live exception pinned the failed batch's tensors).
+   New `--eval-batch` flag (default = --batch). All three change memory only.
+3. Smoke try 4 OK: epoch-1 val 0.5453 / train 0.5931 on 5% data (smoke, not a score), 3 skipped steps (non-finite grad
+   norm, fp16 autocast) -- watch in the full run. dama started 12:39.
+- 2026-10-07 13:22 dama HALT (v20): OOM in backward at epoch 5 (21.4 GiB allocated, 8.25 GiB reserved-unallocated = fragmentation,
+  card at 31.35 GiB). Fix: `train_v2_folds.py` now defaults `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (allocator layout
+  only; an explicit env value wins). Resumed 13:25 from resume.pt at epoch 4 (best 0.8179 @ep4, EMA step 3518); no epochs lost.
+
+## 2026-10-07 17:39 — `dama` (zorse readout on CoAtNet-RMLP-2 @384 in12k), fold 0: 0.8778 @ep18 = zorse 0.8778
+- Best **0.8778 @ep18** (train 0.9429, gap 0.0651); hard 0.7405 / typical 0.8882
+  vs zorse f0 0.8778 @ep15 (hard 0.7354 / typical 0.8897). Δ ±0.0000 overall, +0.0051 hard.
+- Curve: −0.02 at ep1, ahead at ep3-4, level ep5-18 (within ±0.003 at matching epochs), flatter after its peak than zorse
+  (0.8766-0.8778 over ep16-19 while zorse fell to 0.8743). 655 s/epoch, 29-31 GB with expandable_segments; 5 skipped steps at ep1,
+  0-1 after.
+- Reading: CoAtNet-2 (the backbone carrying the public 0.943 stack) matches the DINOv2-B recipe on fold 0 within noise - the first
+  non-DINOv2 encoder to do so here, after DINOv3 (−0.021 / −0.011 with adapters), MRI-CORE (−0.039) and CoAtNet-1 @336 under wmil.
+  Parity, not a gain. Its LB value is unknown: a new family's local->LB offset must be measured solo before any blend weight
+  (rule after antechblend). Natural follow-ups (not queued; user's call): dama + grouped adapters (dorcopsis on CoAtNet), dama x5.
+
+## 2026-10-07 18:27 — dense-eval view probe, dorcopsis, ALL 5 folds (`scripts/view_probe.py`, deploy path, k6 reproduces every fold to 3e-8)
+Per-fold macro AUC deltas vs each fold's own k6 (the selection view); mean of per-fold AUCs (not pooled OOF):
+| views | units/member | mean Δ | per fold (f0..f4) |
+|---|---|---|---|
+| k10 | 10 | +0.0020 | +0.0015 +0.0031 +0.0032 +0.0007 +0.0018 |
+| k16 | 16 | +0.0022 | +0.0016 +0.0033 +0.0026 +0.0015 +0.0019 |
+| k22 | 22 | +0.0022 | +0.0016 +0.0033 +0.0029 +0.0014 +0.0017 |
+| **k6+k10 (shipped TTA, LB 0.944)** | 16 | **+0.0023** | +0.0019 +0.0030 +0.0031 +0.0012 +0.0022 |
+| k6+k22 | 28 | +0.0024 | +0.0020 +0.0032 +0.0029 +0.0016 +0.0022 |
+| k10+k16 / k6+k10+k16 | 26 / 32 | +0.0026 | +0.0020 +0.0038 +0.0033 +0.0015 +0.0023 / +0.0022 +0.0035 +0.0033 +0.0015 +0.0024 |
+Reading: 5/5 folds positive for every multi-view policy; the k6->k10 step carries ~85% of the effect. The best dense policy
+adds +0.0003 over the shipped k6+k10 at 1.6-2x the inference cost - below LB resolution, so no dense-TTA submission is
+warranted for dorcopsis (decision held for the user; this supersedes the fold-0-only reading). On zorse fold 0 the dense gain
+was larger (k22 +0.0022 vs k10 +0.0012) - densification is model-dependent; probe each family before shipping.
+- 2026-10-07 22:02 `huemul-f1` (fold 1): BEST **0.8686 @ep26** (train 0.9385; hard 0.6716 / typical 0.8886) vs dorcopsis f1 0.8684 @ep23
+  (+0.0002), zorse f1 0.8652. Same signature as fold 0: lags to ~ep20, passes dorcopsis after its peak, smaller train/val gap
+  throughout (0.070 vs 0.076 at the bests). Running tally vs dorcopsis: f0 +0.0025, f1 +0.0002. Folds 2-4 + merge in queue v21.
+- 2026-10-08 01:53 `huemul-f2` (fold 2): BEST **0.8945 @ep27** (train 0.9362; hard 0.7253 / typical 0.9073) vs dorcopsis f2 0.8921 @ep22
+  (+0.0024), zorse f2 0.8908. Ahead of dorcopsis at matching epochs from ep11; after dorcopsis' peak it held ~0.892 while dorcopsis
+  fell to 0.876 (ep37). Running tally vs dorcopsis: f0 +0.0025, f1 +0.0002, f2 +0.0024 (3/3 positive, each within seed noise).
+- 2026-10-08 04:44 `huemul-f3` (fold 3): BEST **0.8804 @ep18** (train 0.9177; hard 0.7254 / typical 0.8947) vs dorcopsis f3 0.8798 @ep18
+  (+0.0006), zorse f3 0.8759. Same peak epoch as dorcopsis; afterwards held 0.878-0.880 while dorcopsis fell to 0.874 (ep28).
+  Tally vs dorcopsis: f0 +0.0025, f1 +0.0002, f2 +0.0024, f3 +0.0006 (4/4 non-negative, each within seed noise; mean +0.0014).
+- 2026-10-08 08:10 `huemul-f4` (fold 4): BEST **0.8836 @ep24** (train 0.9248; hard 0.7440 / typical 0.8962) vs dorcopsis f4 0.8793 @ep25 (+0.0043),
+  zorse f4 0.8764. Held 0.882-0.884 over ep23-30 while dorcopsis fell to 0.871 by ep33.
+- **2026-10-08 08:10 `huemul-cv5` MERGED** (queue v21; seed 2026, labels report_labels_v2, frozen report-hash folds):
+  CV **0.8817 ± 0.0083**, OOF(rank) **0.8814**, hard **0.7199**, typical **0.8958**.
+  vs `dorcopsis-cv5` (0.8797 ± 0.0075 / 0.8794 / 0.7272 / 0.8926): +0.0020 CV, +0.0020 OOF, **−0.0073 hard**, +0.0032 typical;
+  per-fold +0.0025/+0.0002/+0.0024/+0.0006/+0.0043 (5/5 ≥ 0). Paired t=2.73 df4; Nadeau–Bengio t≈1.82 (p≈0.14): NOT significant.
+  Reading: jitter is a consistent but small typical-cohort gain that costs the hard cohort; the regulariser's visible effect
+  (later, flatter peak, smaller gap) reproduced on all 5 folds. vs zorse-cv5 OOF 0.8768: +0.0046.
+  Promotion chain (user standing approval) started at merge: solo → k-only TTA → TRI (0.4 huemul + 0.3 phascogale + 0.3 wmil),
+  offset ref = dorcopsis' measured +0.0636 → pre-registered solo LB ≈ 0.8814 + 0.0636 = 0.9450.
+- 2026-10-08 08:55 **`taruca` queued** (queue v23, after dama-f1): exact zorse fold-0 recipe (DINOv2-B, unfreeze 9 @8e-6, anchored
+  queries, EMA 0.999, seed 2026, patience 10) with `--train-label-table cache/labels_jev_hybrid/report_labels_jev_hybrid.csv`
+  (riadmohamed42 JEV hybrid labels, credited by the 0.949 thread 746792; see cache/labels_jev_hybrid/README.md). USER: "if there
+  are new labels we should use them ... run a zorse on them one fold to compare with the other zorse one fold". Control: zorse-f0
+  0.8778. CAVEAT: the local holdout is scored on v2 + gold, so a label change toward a different target is biased AGAINST taruca
+  locally (oribi/qwen precedent); the LB is the arbiter. Queue v22 stopped by PID (dama-f1 kept running); v23 resumes dama-f2..f4.
+- 2026-10-08 09:09 **labels pair chain armed** (`outputs/smoke_runs/labels_pair_submit_chain.sh`, log `outputs/labels_pair_submit.log`;
+  USER 09:05 "Yes we should have zorse f0 old vs zorse f0 new labels"): on "done taruca" -> package taruca f0 + CPU deploy parity ->
+  `rsna-knee-taruca-weights` -> two 1-member no-TTA notebooks (6 units each): [ZORSE-F0-V2] = existing zorse weights with
+  only_folds=[0] (holdout 0.8778, pre-registered LB ~0.933 at the +0.055 single-fold offset) and [TARUCA-F0-JEV]. Gate: package
+  found, fold-0 fingerprint only, 0 nulls, no traceback; submit ONCE each. Decision rule (pre-registered): taruca >= control +0.003
+  on LB = the JEV labels transfer; within +-0.002 = inconclusive at LB resolution.
+- 2026-10-08 11:14 **LB [HUEMUL-SOLO] 56938888 = 0.944** (pre-registered 0.9450). vs dorcopsis ×5 solo 0.943: +0.001 from +0.0020 OOF.
+  Measured offset **+0.0626** (dorcopsis +0.0636, zorse +0.0662): the adapter+jitter line keeps trading a little offset for each
+  local gain, ~50% transfer here. TTA (56939004) and TRI (56939552) still scoring.
+- 2026-10-08 12:12 **`gelada` started** (queue v24; USER 12:05 "I want this asap" = our labels + JEV): exact zorse fold-0 recipe with
+  `--train-label-table cache/labels_v2jev_mean/report_labels_v2jev_mean.csv` = per-cell mean of v2 and JEV (gold-58 0.899 as
+  scores, vs v2 0.870, JEV 0.904; optimistic as JEV was tuned on gold). Runs BEFORE taruca (JEV only). dama-f1 paused by PID after
+  its epoch-23 resume.pt (best 0.8683 @21, +0.0031 over zorse f1 0.8652; --resume restores best/patience), resumes after taruca.
+  Submit chain rebuilt: [ZORSE-F0-V2] + [GELADA-F0-MIX] today (slots 4-5), [TARUCA-F0-JEV] next UTC day.
+- 2026-10-08 12:47 [ZORSE-F0-V2] control pushed NOW (user 12:45) instead of waiting for gelada; kernel rsna-knee-zorsef0v2 v1, submits once its log passes the gate. The labels chain skips it when it finds the tag listed.
+- 2026-10-08 13:2x **LB [HUEMUL-TTA] 56939004 = 0.945** (+0.001 over its solo 0.944; pre-registered 0.9460). k-only TTA again worth +0.001 (dorcopsis 0.943 -> 0.944). TRI 56939552 still pending.
+- 2026-10-08 13:4x **LB [HUEMUL-TRI] 56939552 = 0.947** — ties the best (ZORSE-TRI / DORCOPSIS-TRI). The 0.40 member's solo LB went 0.943 -> 0.943 -> 0.944 and the TRI stayed 0.947 throughout: below LB resolution.
+- 2026-10-08 14:0x **LB [ZORSE-F0-V2] 56947957 = 0.938** (control of the labels test; pre-registered 0.933). Single-fold offset +0.0602 (holdout 0.8778). Bar for gelada/taruca: >= 0.941 = labels transfer, 0.936-0.940 = inconclusive.
+- 2026-10-08 14:16 **`gelada` (fold 0) done**: BEST **0.8796 @ep16** (train 0.9370; hard 0.7427 / typical 0.8914), stopped ep26, last 0.8683.
+  vs zorse f0 0.8778 @ep15 (hard 0.7354 / typical 0.8897): **+0.0018 on a holdout scored on v2 + gold** (the target it moved
+  away from), +0.0073 hard. Single fold, inside seed noise. Submitted [GELADA-F0-MIX] 14:23 (today's 5th slot) vs control 0.938.
+  taruca (JEV only) started 14:16.
+- 2026-10-08 14:5x **Re-grading fold 0 against each label set** (user: "the comparison is not 1:1?"). All arms' holdout + checkpoint
+  selection use v2 + gold. Same preds_val, different truth (gold rows always gold, >0.5 binarised):
+  zorse f0 / gelada f0 = v2 0.8778 / 0.8796; JEV 0.8827 / 0.8878; mix 0.8819 / 0.8838; gold-only (11 studies) 0.9107 / 0.9301.
+  gelada leads under every yardstick; the gap widens toward JEV (+0.0018 -> +0.0051). Checkpoint still chosen on v2 for both.
+- 2026-10-08 15:3x **LB [GELADA-F0-MIX] 56951235 = 0.940** vs control [ZORSE-F0-V2] 0.938: +0.002 = top edge of the pre-registered inconclusive band (+-0.002); +0.003 needed to call it. Offset +0.0604 vs +0.0602 (unchanged). Direction agrees with every local yardstick (v2 +0.0018, JEV +0.0051, gold-11 +0.019). taruca (JEV only) submits after the UTC reset.
+- 2026-10-08 15:45 **`indri` PROMOTION queued** (queue v25; USER 15:4x after gelada LB 0.940 vs control 0.938: "train huemul 5 folds
+  on labels mix and submit all 3 variants"): EXACT huemul recipe + `--train-label-table cache/labels_v2jev_mean` (v2/JEV per-cell
+  mean), folds 0-4 -> indri-cv5, ~18 h on one GPU (merge ~10:30 Oct 9). Promotion chain armed (offset ref = huemul's measured
+  +0.0626): solo -> k-only TTA -> TRI (0.4 indri + 0.3 phascogale + 0.3 wmil). Control for the local read: huemul-cv5 (OOF 0.8814);
+  local holdouts stay on v2 + gold (biased against indri; re-grade on JEV/gold too). Queue v24 killed by PID; taruca keeps running
+  under v25's watchdog; dama-f1..f4 + merge moved after indri.
+- 2026-10-08 15:5x USER: indri (mix labels x5) keeps running; when [TARUCA-F0-JEV] scores (~04:00 Oct 9) the USER decides whether to interrupt indri for a JEV-only x5 -- do NOT interrupt on my own.
+- 2026-10-08 16:43 **`taruca` (fold 0, JEV-only labels) done**: BEST **0.8733 @ep21** on v2+gold (hard 0.7394 / typical 0.8840),
+  stopped ep31. Re-grade of the three fold-0 arms (zorse / gelada / taruca): v2+gold 0.8778 / 0.8796 / 0.8733; JEV+gold
+  0.8827 / 0.8878 / 0.8847; mix+gold 0.8819 / 0.8838 / 0.8771; gold-11 0.9107 / 0.9301 / 0.9035. gelada (mix) is best under
+  every yardstick, even JEV's own; taruca beats zorse only on JEV grading. [TARUCA-F0-JEV] submits after the UTC reset.
+- 2026-10-08 18:40 **FULL STOP (user: "stop for now, we'll continue later")**. Killed by PID: queue v25, labels chain (incl. its
+  midnight sleep), indri + dama + kaluta promotion chains, indri trainer; status cron deleted. GPU idle. State to resume:
+  * indri fold 0 at epoch 19 (best 0.8824 @19 so far vs huemul f0 0.8816), resume.pt 18:40 -> rerun queue with --resume.
+  * dama-f1 paused at ep23 (best 0.8683 @21), resume.pt intact.
+  * [TARUCA-F0-JEV] kernel rsna-knee-tarucaf0jev v1 passed the gate but is NOT submitted (daily limit) -> submit it on resume.
+  * Restart order on "continue": taruca submit -> queue (indri f0..f4 resume, merge) + indri promotion chain -> dama f1..f4 + chain.
+- 2026-10-08 23:21 **RESUMED** (user "continue"): queue v26 (indri f0 --resume from ep19 best 0.8824 -> f1..f4 -> merge -> dama f1 resume..f4 -> merge); indri + dama promotion chains re-armed; taruca_submit_after_reset.sh submits [TARUCA-F0-JEV] at 00:05 UTC; 10-min status cron e74b725b. Kaluta chain left stopped.
+- 2026-10-09 00:43 `indri` (fold 0, huemul recipe + v2/JEV mean labels) done: BEST **0.8827 @ep22** (train 0.9371; hard 0.7536 / typical 0.8944) vs huemul f0 0.8816 @ep24 (+0.0011; hard 0.7407 -> 0.7536). Scored on v2+gold. indri-f1 started 00:43.
+- 2026-10-09 03:32 [TARUCA-F0-JEV] SUBMITTED (kernel tarucaf0jev v2, gate OK, confirmed in the submissions list). LB pending; decision on interrupting indri is the user's.
+- 2026-10-09 04:2x **LB [TARUCA-F0-JEV] 56981263 = 0.934**. Labels test on one fold, one recipe: v2 0.938 / v2+JEV mean 0.940 / JEV only 0.934. JEV-only loses (−0.004 vs control); the MIX is best locally (every yardstick) and on the LB. indri (mix labels x5) is the right promotion; recommendation: do not interrupt it (user decides).
+- 2026-10-09 04:47 `indri-f1` done: BEST **0.8720 @ep31** (train 0.9655; hard 0.6959 / typical 0.8892) vs huemul f1 0.8686 @ep26 (+0.0034). Tally vs huemul: f0 +0.0011, f1 +0.0034. indri-f2 started 04:47.
+- 2026-10-09 08:18 `indri-f2` done: BEST **0.8948 @ep24** (train 0.9358; hard 0.7287 / typical 0.9075) vs huemul f2 0.8945 @ep27 (+0.0003). Tally vs huemul: f0 +0.0011, f1 +0.0034, f2 +0.0003 (3/3 >= 0, each inside noise). indri-f3 started 08:18.
+- 2026-10-09 10:05 **FULL STOP (user: "stop everything, we'll continue later")**. Killed by PID: queue v26, indri + dama promotion
+  chains, indri-f3 trainer, an orphan chain sleep; status cron e74b725b deleted. GPU idle. State to resume:
+  * indri f0 0.8827, f1 0.8720, f2 0.8948 DONE; indri-f3 at epoch 17 (best 0.8746 @17), resume.pt 10:01 -> --resume.
+  * then indri-f4, merge indri-cv5, promotion chain (solo -> TTA -> TRI); then dama-f1 resume (ep23) .. f4 + chain.
+  * Labels test complete: v2 0.938 / mix 0.940 / JEV 0.934 (fold 0 each). Open user question: keep indri on mix (recommended).
+- 2026-10-09 23:35 **RESUMED** (user "continue"): queue v27 (indri-f3 --resume from ep17 -> f4 -> merge -> dama f1..f4 -> merge); indri + dama promotion chains re-armed; status loop restarted.
+- 2026-10-10 00:5x USER: "keep on mixed for now" -> indri continues on the v2/JEV mean labels; open question closed.
+- 2026-10-10 01:20 `indri-f3` done: BEST **0.8783 @ep24** (train 0.9291; hard 0.7304 / typical 0.8917) vs huemul f3 0.8804 @ep18 (−0.0021). Tally vs huemul: f0 +0.0011, f1 +0.0034, f2 +0.0003, f3 −0.0021. indri-f4 started 01:20.
+- 2026-10-10 04:51 `indri-f4` done: BEST **0.8841 @ep25** vs huemul f4 0.8836 (+0.0005).
+- **2026-10-10 04:51 `indri-cv5` MERGED** (queue v27; huemul recipe, seed 2026, frozen report-hash folds, TRAIN labels = v2/JEV per-cell
+  mean, holdout scored on v2 + gold): CV **0.8824 ± 0.0075**, OOF(rank) **0.8820**, hard **0.7291**, typical **0.8956**.
+  vs huemul-cv5 (0.8817 ± 0.0083 / 0.8814 / 0.7199 / 0.8958): +0.0007 CV, +0.0006 OOF, +0.0092 hard, −0.0002 typical;
+  per fold +0.0011/+0.0034/+0.0003/−0.0021/+0.0005 (4/5); paired t 0.72, Nadeau-Bengio t 0.48 -> NOT significant on the v2 yardstick.
+  Same OOFs re-graded: JEV+gold 0.8880 vs 0.8843 (+0.0037), mix+gold 0.8850 vs 0.8840 (+0.0010), gold-58 only 0.8947 vs 0.8957 (−0.0010, n=58).
+  Reading: on our own (v2) labels the mix is a wash locally, with a real hard-cohort gain; the evidence for it is the fold-0 LB pair
+  (mix 0.940 vs v2 0.938). The LB of indri ×5 is the test. Promotion chain fired at merge: solo pre-registered ~0.8820 + 0.0626 = 0.9446.
+- 2026-10-10 06:17 `dama-f1` done (queue v27, resumed from the ep23 pause via --resume): BEST **0.8683 @ep21** (hard 0.6874, typical 0.8874),
+  stopped ep31, vs zorse f1 0.8652 @18 (+0.0031). dama so far: f0 0.8778 (= zorse 0.8778), f1 +0.0031. dama-f2 started 06:17.
+- 2026-10-10 ~06:50 LB: **[INDRI-SOLO] 57027942 = 0.945** (indri ×5, no TTA). vs huemul ×5 solo 0.944 (same recipe, v2 labels): **+0.001**.
+  Pre-registered 0.9446 (OOF 0.8820 + huemul offset 0.0626). Measured offset **+0.0630** (huemul +0.0626) -> the mix labels did not change
+  the offset; the +0.0006 local edge plus +0.0004 offset gave +0.001 on the LB, the same as the fold-0 labels pair (mix 0.940 vs v2 0.938 = +0.002).
+  TTA 57028216 and TRI 57028319 still pending.
+- 2026-10-10 ~09:10 LB: **[INDRI-TTA] 57028216 = 0.946** (indri ×5, k-only TTA, 80 units). vs indri solo 0.945 (+0.001, same TTA step as
+  huemul/dorcopsis) and vs huemul + TTA 0.945 (+0.001, identical policy, v2 labels). Pre-registered 0.9456. Offset vs no-TTA OOF +0.0640.
+  Best non-blend LB. TRI 57028319 pending.
+- 2026-10-10 ~09:20 LB: **[INDRI-TRI] 57028319 = 0.948 — NEW BEST** (was 0.947 x4). indri .40 + phascogale .30 + wmil .30, rank_scope=all,
+  no TTA. Local blend OOF (per-fold rank, weighted mean, v2+gold truth): 0.8864 vs HUEMUL-TRI 0.8862 (+0.0002). Implied offset +0.0616 vs
+  +0.0608. Pre-registered 0.9470. All three indri steps beat their v2-label counterparts by exactly +0.001 (solo 0.945/0.944, TTA 0.946/0.945,
+  TRI 0.948/0.947) while the local deltas were +0.0006 / – / +0.0002: the mixed labels transfer to the LB slightly more than they show locally.
+- 2026-10-10 10:06 **queue v28 launched** (PID 742153, `outputs/kouprey/queue_v28.sh`, log `queue_v28.log`). USER: retrain the other
+  TRI members on the new labels so the ensemble benefits. Starts when queue v27 (dama-f2..f4 + merge) exits; one GPU job at a time.
+  `potto` = exact phascogale recipe + `--train-label-table cache/labels_v2jev_mean` (control phascogale-cv5, OOF 0.8699, LB solo 0.941);
+  `galago` = exact wmil-mlp-cv5 recipe + same table + `--resume` (control wmil-mlp-cv5, OOF 0.8617, LB solo 0.938). 5 folds each,
+  merged to models/potto-cv5 and models/galago-cv5. Planned read-out: per-fold vs control, OOF, hard/typical, JEV+gold re-grade; then
+  per the promotion policy potto solo, galago solo (offsets), and TRI-MIX = indri .40 + potto .30 + galago .30 vs INDRI-TRI 0.948.
+- 2026-10-10 10:11 **USER RULE: train on the mix only from now on.** queue v27 (dama on v2) + v28 killed by PID (dama-f2 was in its
+  patience tail, best 0.8926 @15, fold kept on disk; dama chain 13704 killed too, dama v2 will not be submitted). **queue v29**
+  (PID 748459) = loris ×5 (EXACT dama recipe + mix; trainer log confirms the table: 450 cells flip at 0.5, target mean 0.3491 -> 0.3440)
+  -> potto ×5 -> galago ×5. Gate set by the user: if loris beats zorse-on-mix, train indri (huemul recipe on mix) with the CoAtNet
+  backbone. Fold-0 control = gelada 0.8796 @16 (zorse fold 0 on mix). Partial dama v2 record: f0 0.8778 (= zorse), f1 0.8683 (+0.0031),
+  f2 0.8926 (+0.0018 vs zorse f2 0.8908).
+- 2026-10-10 11:1x USER clarified: "MRI backbone" = **MRI-CORE**, not CoAtNet. Gate as stated: if loris (dama recipe on mix) beats
+  zorse-on-mix (gelada f0 0.8796), train indri (huemul recipe on mix) with `--backbone mricore:cache/external/mri_core/mricore_vitb16_timm.pt`.
+  Feasibility: MRI-CORE loads as a timm ViT (src/dualstage/mricore_encoder.py) with `.blocks`, which is what apply_factor_lora wraps, so
+  the series adapters should attach; needs a smoke test with prod flags before queueing. Prior: desman (zorse + MRI-CORE, v2) f0 0.8393 (−0.0385).
+- 2026-10-10 15:17 `loris` fold 0 done (queue v29; dama recipe = CoAtNet-RMLP-2 @384 in12k + zorse readout, EMA; MIX labels; seed 2026):
+  BEST **0.8767 @ep19** (hard 0.7427, typical 0.8871), stopped ep29, train at best 0.9506.
+  vs gelada (zorse fold 0 on the mix) 0.8796 @16 (hard 0.7427, typical 0.8914): **−0.0029**, hard ±0.0000, typical −0.0043.
+  (v2 pair for reference: dama 0.8778 = zorse 0.8778.) User gate "loris beats zorse-on-mix -> indri with MRI-CORE": NOT met on fold 0;
+  margin is inside the ~0.002-0.004 single-fold noise, so inconclusive, not a verdict on CoAtNet. loris-f1 started 15:17 (no mix
+  control exists for folds 1-4; references there = dama v2 and zorse v2 same fold, label sets differ).
+- 2026-10-10 ~19:30 PC RESTART killed queue v29 + the loris-f1 trainer (at epoch 22; resume.pt written 19:08). 19:59 **queue v30**
+  (PID 53283) launched: loris-f1 --resume (log: "RESUMED fold 1 from epoch 22 (best 0.8690 @ep17)", EMA restored) -> loris-f2..f4 ->
+  merge -> potto x5 -> galago x5, identical recipes/flags to v29. No results lost.
+- 2026-10-10 20:31 **queue v31** (`outputs/kouprey/queue_v31.sh`) queued after no reply to the MRI-CORE options (1 leave / 2 add after
+  loris / 3 replace loris). Default per CLAUDE.md (cover the presented directions, respect promotion priority): v30 (loris, potto,
+  galago) untouched, THEN `serval` fold 0 = exact indri recipe on the mix with the MRI-CORE ViT-B/16 encoder; control indri f0 0.8827.
+  User can cancel by killing the v31 PID before v30 finishes (~2 days).
+- 2026-10-10 20:56 `loris-f1` done (queue v30, resumed from ep22 after the PC restart): BEST **0.8690 @ep17** (hard 0.6855, typical 0.8877),
+  stopped ep27. vs dama-f1 (same recipe, v2 labels) 0.8683 @21: +0.0007 (label sets differ; no zorse-on-mix fold-1 control exists).
+  loris so far: f0 0.8767 (−0.0029 vs gelada), f1 0.8690. loris-f2 started 20:56.
+- 2026-10-11 00:16 **[LORIS-F0-MIX] SUBMITTED** (user: "quick submission with loris f0 ... free slots that will expire today, high prio").
+  loris fold 0 only (dama recipe: CoAtNet-RMLP-2 @384 in12k + zorse readout, EMA; mix labels), no TTA. Chain
+  outputs/smoke_runs/loris_f0_submit_chain.sh: package -> CPU deploy parity PASS (max |d| 0.0006, spearman 1.0, n=20; geometry
+  identical) -> dataset rsna-knee-loris-weights -> kernel rsna-knee-lorisf0mix v1 COMPLETE in ~8 min -> gate OK (fold-0 fingerprint,
+  0 nulls) -> submitted. Holdout 0.8767 vs gelada 0.8796 (LB 0.940). Pre-registered: at the zorse-family single-fold offset +0.060
+  -> ~0.937; it is the FIRST LB read of the CoAtNet family offset.
+- 2026-10-11 02:22 `loris-f2` done (queue v30): BEST **0.8906 @ep20** (hard 0.7290, typical 0.9036), stopped ep30. vs dama-f2 (same
+  recipe, v2 labels) 0.8926 @15: −0.0020 (label sets differ). loris so far: f0 0.8767, f1 0.8690, f2 0.8906. loris-f3 started 02:22;
+  dama v2 never reached folds 3-4, so the reference there is zorse (v2) same fold (zorse-f3 0.8759 @15).
+- 2026-10-11 04:27 LB: **[LORIS-F0-MIX] 57052807 = 0.941** (loris fold 0 only, CoAtNet-RMLP-2 + zorse readout, mix labels, no TTA).
+  vs the same-fold same-labels DINOv2 twin gelada 0.940: **+0.001**, although locally loris was −0.0029 (0.8767 vs 0.8796).
+  Pre-registered ~0.937; beat by +0.004. **Single-fold offset +0.0643** vs gelada +0.0604 / zorse-f0 +0.0602 / bharal-f0 +0.055:
+  the CoAtNet family's local->LB offset is ~+0.004 larger than DINOv2's, i.e. local CV under-ranks it. The offset is now measured, so by
+  the blend rule loris is eligible for blend weight once loris ×5 merges. Took ~3.2 h from submit to score (kernel itself 8 min).
+- 2026-10-11 06:56 `loris-f3` done (queue v30): BEST **0.8744 @ep16** (hard 0.7205, typical 0.8887), stopped ep26. vs zorse-f3 (DINOv2-B,
+  v2 labels; encoder AND labels differ) 0.8759 @15: −0.0015. loris so far: f0 0.8767, f1 0.8690, f2 0.8906, f3 0.8744 — every fold within
+  ±0.003 of its reference. loris-f4 started 06:56 (reference zorse-f4 0.8764 @17).
+- 2026-10-11 10:05 USER: "Submit the loris when done all 5 folds." Launched promotion_submit_chain.sh loris (PID 690051, log
+  outputs/promotion_loris.log), waiting for "merged loris-cv5" in queue_v30.log. Order per the pre-approved policy: SOLO ×5 (60 units at
+  cost factor 2, ~3.5 h) -> k-only TTA (160 units ~9.4 h on one T4: the chain only submits it if the Kaggle log shows 2 GPUs) -> TRI
+  (loris .40 + phascogale .30 + wmil .30, 120 units ~7.1 h). Offset ref 0.070 (= single-fold +0.0643 + the ~+0.006 single->×5 step
+  seen on zorse). Cost factor 2 is the dama chain's assumption, not measured on Kaggle.
+- 2026-10-11 11:40 queue v30 HALT at "merge loris-cv5": folds 3-4 record the new `mirror_swap` key (added to train_v2_folds.py by the
+  other session between loris folds 2 and 3) at its default 1; folds 0-2 predate it. With mirror_p 0.0 it never executes, so the configs
+  are effectively identical. FIX: scripts/wmil_merge_folds.py fills `mirror_swap: 1` (top level and inside `aug`) when absent, the same
+  pattern as the existing late-added-flag defaults. Dry-run merge OK -> resume marker -> 11:42 merged.
+- **2026-10-11 11:42 `loris-cv5` MERGED** (dama recipe = CoAtNet-RMLP-2 @384 in12k + zorse readout, EMA; MIX labels; seed 2026):
+  CV **0.8780 ± 0.0072**, OOF(rank) **0.8777**, hard **0.7233**, typical **0.8916**; per fold 0.8767/0.8690/0.8906/0.8744/0.8795.
+  vs zorse-cv5 (DINOv2-B, v2 labels; 0.8772 / 0.8768 / 0.7172 / 0.8914): +0.0008 CV, +0.0009 OOF, +0.0061 hard, 2/5 folds, NB t 0.50 = tie.
+  vs indri-cv5 (huemul recipe on mix; 0.8824 / 0.8820 / 0.7291): −0.0043 OOF, 0/5 folds, NB t −5.9 (indri carries adapters + jitter).
+  Re-graded OOF: JEV+gold 0.8844 (zorse 0.8807, indri 0.8880); **gold-58 only 0.9036** (zorse 0.8890, indri 0.8947) — best of the three on
+  the radiologist reads, n=58 (noisy), consistent with its larger LB offset. Promotion chain fired: solo pre-registered 0.8777+0.070 ≈ 0.948.
+- 2026-10-11 11:45 USER: "stop the queue after doing the submission for this ... before starting training on the GPU and wait for my
+  command." Killed by PID: queue v30 (53283) and the potto fold-0 trainer (764399/764403, ~2 min in, no epoch). GPU now free.
+  queue v31 (serval) HALTED as designed ("v30 exited without 'queue v30 done'") and blocks on outputs/kouprey/queue_v31.resume; queue v32
+  (other session) waits on v31, so no GPU job can start. The loris promotion chain (CPU) keeps running: merge seen, 5 members packaged.
+  On restart: remove the partial models/potto (v30's ABORT guard refuses an existing dir) or resume it.
+- 2026-10-11 12:04 USER: "try out these as of right now on zorse and wmil ... the main goal: adding more gains from reading the input."
+  Killed by PID queue v31 (82004, serval, halted) and queue v32 (265761, other session's raptor-reading queue). Removed the empty
+  models/potto left by the 11:45 stop. **queue v33** (PID 785020, log outputs/kouprey/queue_v33.log, registered in monitor.py): READING
+  ARMS FIRST — kulan (gelada f0 re-scored k_eval 6/10/16/22; k6 must reproduce 0.8796) -> tolai (zorse f0 + mix on the band-2-98%/32-slice
+  cache) + k 10/16/30 -> saki (tolai + 140 mm crop) + k 10/16/30 -> galago f0 (wmil recipe on mix; uakari's control) -> uakari (galago +
+  mirror aug p0.5, no label swap) + mirror-TTA evals -> mazama (labels_mix3) -> potto ×5 -> galago f1-f4 -> serval. Fixed v32's cache_ok,
+  which called system python3 without numpy (would have halted forever). Both band0298 caches verified complete (4407/4407).
+- 2026-10-11 12:14 loris SOLO NOT submitted: promotion_submit_chain.sh's wait loop (`status | grep -qvE "RUNNING|QUEUED"`) read a Kaggle
+  API ConnectionError as "kernel finished", fetched no log, failed the gate, and moved on to push TTA (rsna-knee-loristta v1). The solo
+  kernel was still RUNNING. Old chain (690051) killed; **outputs/smoke_runs/loris_submit_fix.sh** (same gate/submit code) now waits for an
+  explicit COMPLETE/ERROR/CANCEL, retries the log fetch, and does not re-push kernels already pushed (solo v1, tta v1). Same latent bug in
+  promotion_submit_chain.sh for future chains.
+- 2026-10-11 12:15 `kulan` done (EVAL ONLY, queue v33): gelada fold-0 best.pt (zorse recipe on mix) re-scored with the trainer's own
+  --eval-ckpt path at k_eval 6 / 10 / 16 / 22 = **0.8796 (parity, = gelada) / 0.8808 / 0.8826 / 0.8828** on 881 studies.
+  More eval windows on the SAME model: +0.0012 / +0.0030 / +0.0032; saturates by k16 (+0.0002 for k16->k22). One fold; below the
+  +0.004 ladder bar; same mechanism as the k-only TTA that gave +0.001 on the LB. Cost: k16 = 2.7x the k6 inference units.

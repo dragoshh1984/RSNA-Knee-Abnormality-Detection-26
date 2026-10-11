@@ -42,8 +42,11 @@ SERIES_COLUMNS = [
 ]
 
 
-def band_indices(n: int, n_slice: int = CACHE_SLICES) -> np.ndarray:
-    """The padded slice-index list `read_slot` reads (DICOM order, before any mirroring)."""
+def band_indices(n: int, n_slice: int | None = None) -> np.ndarray:
+    """The padded slice-index list `read_slot` reads (DICOM order, before any mirroring).
+
+    `n_slice` defaults to the module's CACHE_SLICES read at CALL time, so a builder can override it."""
+    n_slice = CACHE_SLICES if n_slice is None else n_slice
     lo, hi = int(bconfig.SLICE_BAND[0] * (n - 1)), int(bconfig.SLICE_BAND[1] * (n - 1))
     idx = np.unique(np.linspace(lo, hi, n_slice).astype(int)) if hi > lo else np.array([n // 2])
     while len(idx) < n_slice:

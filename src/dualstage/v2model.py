@@ -111,6 +111,12 @@ class CnnPatchEncoder(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.forward_tokens(x).mean(1)
 
+    def set_grad_checkpointing(self, on: bool = True) -> None:
+        """--grad-ckpt for a CNN: timm's feature wrapper checkpoints its own stages (CoAtNet-2 at 384 px needs it)."""
+        if not hasattr(self.net, "set_grad_checkpointing"):
+            raise ValueError(f"{type(self.net).__name__} does not support gradient checkpointing")
+        self.net.set_grad_checkpointing(on)
+
 
 class TripletAttentionPool(nn.Module):
     """Gated attention pooling over a series' triplets (Ilse et al.).
@@ -234,12 +240,34 @@ class StudyNetV2(nn.Module):
                  xv_seed: int = 2026, xv_lq: str = "", xv_lq_join: str = "add", xv_lq_d: int = 256,
                  xv_lq_heads: int = 4, xv_lq_sigma_focal_mm: float = 15.0,
                  xv_lq_sigma_diffuse_mm: float = 40.0, xv_lq_anchor_init: str = "anatomical",
-                 xv_lq_anchor_spread_mm: float = 35.0, xv_lq2: str = "") -> None:
+                 xv_lq_anchor_spread_mm: float = 35.0, xv_lq2: str = "",
+                 series_tags: bool = False, encoder_img: int = 0) -> None:
         super().__init__()
+        # Encoder input resolution, when it differs from the cache's ``img`` (docs/analysis_d4_blend.md, DINOv3 arms):
+        # the cached 336 px triplets are bilinearly resized to ``encoder_img`` right before the encoder. Its purpose is
+        # TOKEN PITCH: a patch-16 encoder at 384 px yields the same 24x24 grid as DINOv2's patch-14 at 336 px, each
+        # token covering the same tissue, so the per-token geometry (xview: 576 tokens per image) holds unchanged.
+        # 0 (default) = no resize, every existing model byte-identical.
+        self._enc_img = int(encoder_img) if encoder_img and int(encoder_img) != int(img) else 0
+        # Every-series mode (NEXT_STEPS_series_adapters.md §4.5, arms reedbuck / tapeti): the S axis is a list of a
+        # study's series instead of six fixed slots, and series identity is plane_emb + contrast_emb from per-series
+        # tags (B, S, 2) passed to forward(). False (default) keeps the six-slot model byte-identical.
+        self.series_tags = bool(series_tags)
+        if self.series_tags:
+            bad = [n_ for n_, on in (("window_mil", window_mil), ("label_q", label_q > 0), ("slot_attn", slot_attn > 0),
+                                     ("series_moments", series_moments), ("flat_pool", flat_pool),
+                                     ("backbone2/fusion", bool(backbone2) or bool(fusion)), ("dpt", dpt),
+                                     ("spatial_pool", bool(spatial_pool)), ("multi_cls", multi_cls),
+                                     ("xv_kiang/jerboa/hellbender", xv_kiang or xv_jerboa or xv_hellbender),
+                                     ("xv_lq_join reweight", bool(xv_lq) and xv_lq_join == "reweight"),
+                                     ("xv_lq2", bool(xv_lq2)), ("xv_lq series row", xv_lq == "series")) if on]
+            if bad:
+                raise ValueError(f"series_tags (every-series mode) is wired for the plain CLS readout + anchored "
+                                 f"queries only; not with {bad}")
         # RADIO conditions its own input; TIPSv2 takes [0, 1]. Neither gets ImageNet normalisation.
         self._radio = backbone.startswith("radio:")
         self._skip_norm = backbone.startswith(("radio:", "tips:"))
-        self.encoder = _make_encoder(backbone, pretrained, img)
+        self.encoder = _make_encoder(backbone, pretrained, self._enc_img or img)
         self.feat_dim = self.encoder.num_features
         # Optional SECOND encoder, window-MIL only: its patch tokens are fused with encoder 1's
         # per window (`_fuse_windows`). Absent by default, so every existing model is unchanged.
@@ -331,6 +359,8 @@ class StudyNetV2(nn.Module):
             if bad:
                 raise ValueError(f"taps {bad} outside 1..{n_blk} for this encoder")
             self._n_prefix = int(self.encoder.num_prefix_tokens)
+            if getattr(self.encoder, "rope_mixed", False):
+                raise ValueError("depth-dependent ('mixed') rope is not wired into the tapped block loop")
             gh, gw = self.encoder.patch_embed.grid_size
             if gh != gw:
                 raise ValueError(f"non-square token grid {(gh, gw)} is not supported")
@@ -402,7 +432,14 @@ class StudyNetV2(nn.Module):
         self.pool = TripletAttentionPool(self.f_dim, k_max=pos_k)
         self.proj = nn.Sequential(nn.LayerNorm(self.f_dim),
                                   nn.Linear(self.f_dim, d_model), nn.GELU())
-        self.slot_emb = nn.Parameter(torch.randn(n_slot, d_model) * 0.02)
+        if self.series_tags:
+            # Same init scale and the same place in the construction order as slot_emb (it is what it replaces).
+            from .series_tags import N_CONTRAST, N_PLANE
+            self.slot_emb = None
+            self.plane_emb = nn.Parameter(torch.randn(N_PLANE, d_model) * 0.02)
+            self.contrast_emb = nn.Parameter(torch.randn(N_CONTRAST, d_model) * 0.02)
+        else:
+            self.slot_emb = nn.Parameter(torch.randn(n_slot, d_model) * 0.02)
 
         self.use_meta = use_meta
         if use_meta:
@@ -504,6 +541,7 @@ class StudyNetV2(nn.Module):
         # When every xv flag is off, nothing is constructed and no state-dict key is added.
         self.xv_block = self.xv_pos = self.xv_hb = self.xv_lq = self.xv_lq2 = None
         self._xv_insert_at = -1           # block index the kiang / jerboa module runs before (the last block)
+        self._flora_by_block: dict = {}   # grouped series adapters (apply_factor_lora_adapters); empty = off
         self._xv_pre_block = -1           # trainer sets it to the first trainable block when an anchor term needs it
         self._xv_pre = None
         if int(xv_kiang) + int(xv_jerboa) + int(xv_hellbender) + int(bool(xv_lq)) > 1:
@@ -512,7 +550,11 @@ class StudyNetV2(nn.Module):
             from . import xview
             if self.fusion or self._dpt_cfg["dpt"] or spatial_pool or multi_cls or self.window_depth not in ("", "none"):
                 raise ValueError("xview in-network arms are wired for the plain -cls / -wmil bases only")
-            last = len(self.encoder.blocks) - 1
+            # kiang / jerboa insert before the last ViT block; the query arm only reads final patch tokens, so a cnn:
+            # encoder (no block list) is valid for it (dama) and refused for the block-inserting arms.
+            if not hasattr(self.encoder, "blocks") and (xv_kiang or xv_jerboa or xv_hellbender):
+                raise ValueError("kiang / jerboa / hellbender insert into a ViT block list; this encoder has none")
+            last = len(self.encoder.blocks) - 1 if hasattr(self.encoder, "blocks") else -1
             if xv_kiang:
                 self._xv_insert_at = last
                 self.xv_block = xview.build_fresh(xv_seed + 1, lambda: xview.CrossSeriesBlock(
@@ -535,7 +577,7 @@ class StudyNetV2(nn.Module):
                     self.feat_dim, n_slot, n_target, xv_lq, xv_lq_join, "wmil" if self.window_mil else "cls",
                     d=xv_lq_d, heads=xv_lq_heads, sigma_focal_mm=xv_lq_sigma_focal_mm,
                     sigma_diffuse_mm=xv_lq_sigma_diffuse_mm, anchor_init=xv_lq_anchor_init,
-                    anchor_spread_mm=xv_lq_anchor_spread_mm))
+                    anchor_spread_mm=xv_lq_anchor_spread_mm, series_tags=self.series_tags))
                 if xv_lq2:
                     # A SECOND, additive query head on the same tokens (kouprey phase 2b, "bharal + routing"): the
                     # anchored row stays as trained, the ROI-grid row adds its logits on top (alpha fixed 1, zero-init
@@ -625,7 +667,7 @@ class StudyNetV2(nn.Module):
             self.mcls_proj = nn.Linear(len(c["taps"]) * self.feat_dim, self.feat_dim)
             self.mcls_gate = nn.Parameter(torch.full((1,), self.dpt_gate_init))
 
-    def _encode(self, x: torch.Tensor, xgeo: dict | None = None):
+    def _encode(self, x: torch.Tensor, xgeo: dict | None = None, row_tags: torch.Tensor | None = None):
         """One forward pass. -> (cls (M,d), patch tokens (M,P,d) | None, tap sequences | None).
 
         The hand-rolled block loop is bit-exact against `self.encoder(x)` for the CLS output
@@ -639,28 +681,76 @@ class StudyNetV2(nn.Module):
         for the frozen-tail anchor. Both indices are -1 unless an xview arm is on.
         """
         if self._cnn:
-            patch = self.encoder.forward_tokens(x)                 # (M, P, d); no CLS, no taps
+            # No-grad (eval / inference): encode in fixed image chunks, resizing per chunk. CoAtNet-2 @384 (dama) in fp32
+            # does not fit 4 studies x 36 triplets at once next to its optimizer + EMA; images are encoded independently
+            # and BatchNorm is in eval mode, so chunking changes memory only. Training keeps the single call.
+            if not torch.is_grad_enabled() and x.shape[0] > self.CNN_EVAL_CHUNK:
+                patch = torch.cat([self.encoder.forward_tokens(self._resize_in(c))
+                                   for c in x.split(self.CNN_EVAL_CHUNK)])
+            else:
+                patch = self.encoder.forward_tokens(self._resize_in(x))   # (M, P, d); no CLS, no taps
             self._grid = self.encoder.grid
             return patch.mean(1), patch, None
+        x = self._resize_in(x)
         if not self._tapped:
             return self.encoder(x), None, None
         enc = self.encoder
-        t = enc.norm_pre(enc.patch_drop(enc._pos_embed(enc.patch_embed(x))))
+        pe = enc._pos_embed(enc.patch_embed(x))
+        if isinstance(pe, tuple):
+            # timm Eva (DINOv3): _pos_embed returns (tokens, rotary embedding) and applies patch_drop itself; every
+            # block then takes rope=. Mirrors Eva.forward_features (non-mixed rope only, checked at build).
+            t, rope = pe
+            t = enc.norm_pre(t)
+        else:
+            t, rope = enc.norm_pre(enc.patch_drop(pe)), None
         taps: list[torch.Tensor] = []
         for i, blk in enumerate(enc.blocks):
             if i == self._xv_pre_block:
                 self._xv_pre = t.detach()
             if i == self._xv_insert_at:
                 t = self._xv_mix(t, xgeo)
-            if getattr(self, "_grad_ckpt", False) and self.training and torch.is_grad_enabled():
-                t = torch.utils.checkpoint.checkpoint(blk, t, use_reentrant=False)
+            fl = self._flora_by_block.get(i) if self._flora_by_block else None
+            if fl:
+                # grouped series adapters: tags are SET INSIDE the (checkpointed) call, so recomputation sees them
+                if row_tags is None:
+                    raise RuntimeError("factor-LoRA model needs row_tags in _encode")
+                if getattr(self, "_grad_ckpt", False) and self.training and torch.is_grad_enabled():
+                    t = torch.utils.checkpoint.checkpoint(self._run_flora_block, blk, fl, t, row_tags, rope,
+                                                          use_reentrant=False)
+                else:
+                    t = self._run_flora_block(blk, fl, t, row_tags, rope)
+            elif getattr(self, "_grad_ckpt", False) and self.training and torch.is_grad_enabled():
+                t = torch.utils.checkpoint.checkpoint(self._run_block, blk, t, rope, use_reentrant=False)
             else:
-                t = blk(t)
+                t = self._run_block(blk, t, rope)
             if (i + 1) in self._tap_set:
                 taps.append(t)                       # ascending depth, by construction
         t = enc.norm(t)
         patch = t[:, self._n_prefix:] if self._need_patch else None
         return t[:, 0], patch, taps
+
+    CNN_EVAL_CHUNK = 24
+
+    def _resize_in(self, x: torch.Tensor) -> torch.Tensor:
+        if not self._enc_img:
+            return x
+        return torch.nn.functional.interpolate(x, size=(self._enc_img, self._enc_img), mode="bilinear",
+                                               align_corners=False)
+
+    @staticmethod
+    def _run_block(blk: nn.Module, t: torch.Tensor, rope: torch.Tensor | None) -> torch.Tensor:
+        return blk(t) if rope is None else blk(t, rope=rope)
+
+    @staticmethod
+    def _run_flora_block(blk: nn.Module, mods: list, t: torch.Tensor, row_tags: torch.Tensor,
+                         rope: torch.Tensor | None = None) -> torch.Tensor:
+        for m in mods:
+            m.tags = row_tags
+        try:
+            return StudyNetV2._run_block(blk, t, rope)
+        finally:
+            for m in mods:
+                m.tags = None
 
     def _xv_mix(self, t: torch.Tensor, xgeo: dict | None) -> torch.Tensor:
         """kiang / bettong (CrossSeriesBlock) or jerboa (PosMLP) on the patch tokens; prefix tokens untouched."""
@@ -683,8 +773,11 @@ class StudyNetV2(nn.Module):
     def forward(self, imgs: torch.Tensor, present: torch.Tensor,
                 meta: torch.Tensor | None = None, return_attn: bool = False,
                 return_pooled: bool = False, return_aux: bool = False,
-                xgeo: dict | None = None, return_tokens: bool = False):
+                xgeo: dict | None = None, return_tokens: bool = False, tags: torch.Tensor | None = None):
         """``imgs`` (B, S, K, 3, H, W) uint8, ``present`` (B, S) bool, ``meta`` (B, S, F).
+
+        ``tags`` (B, S, 2) long (plane_id, contrast_id): required in every-series mode (``series_tags=True``),
+        refused otherwise (the six-slot model takes series identity from the slot index).
 
         xview (both default off): ``xgeo`` per-token geometry in MODEL order (`xview.XviewAux.prepare`) for
         kiang / bettong / jerboa / hellbender; ``return_tokens`` implies ``return_aux`` and adds the final-layer
@@ -698,12 +791,23 @@ class StudyNetV2(nn.Module):
         idx = present.nonzero(as_tuple=False)
         if idx.numel() == 0:
             raise RuntimeError("every slot of every study in this batch is absent")
+        if self.series_tags != (tags is not None):
+            raise ValueError("tags (B, S, 2) are required in every-series mode and refused in six-slot mode")
+        tg = None
+        if tags is not None:
+            if tuple(tags.shape) != (b, s, 2):
+                raise ValueError(f"tags {tuple(tags.shape)} != (B, S, 2) = {(b, s, 2)}")
+            tg = tags[idx[:, 0], idx[:, 1]].long()           # (N, 2) per present series
         x = imgs[idx[:, 0], idx[:, 1]]                       # (N, K, 3, H, W)
         n, k = x.shape[:2]
         x01 = x.reshape(n * k, *x.shape[2:]).float().div_(255.0)
         # RADIO conditions its own input and TIPSv2 takes [0, 1]
         x = x01 if self._skip_norm else (x01 - self.px_mean) / self.px_std
-        cls, patch, taps = self._encode(x, xgeo)
+        row_tags = None
+        if self._flora_by_block:
+            # (N*K, 2) in the row order of x: per-SERIES tags in every-series mode, slot-derived tags otherwise
+            row_tags = (tg if tg is not None else self._flora_slot_tags[idx[:, 1]]).repeat_interleave(k, dim=0)
+        cls, patch, taps = self._encode(x, xgeo, row_tags)
         if self.window_mil:
             patch2 = None
             if self.encoder2 is not None:
@@ -794,7 +898,7 @@ class StudyNetV2(nn.Module):
         lq = None
         if self.xv_lq is not None:
             # query arm (cls): reads the final-layer patch tokens; joined below, after the base readout
-            lq = self.xv_lq(patch, idx[:, 0], idx[:, 1], b, k, present, xgeo)
+            lq = self.xv_lq(patch, idx[:, 0], tg if tg is not None else idx[:, 1], b, k, present, xgeo)
 
         if self.flat_pool:
             v = f.mean(1)
@@ -804,7 +908,10 @@ class StudyNetV2(nn.Module):
 
         tok = v.new_zeros(b, s, self.f_dim)
         tok[idx[:, 0], idx[:, 1]] = v
-        tok = self.proj(tok) + self.slot_emb                 # (B, S, d)
+        if tags is not None:
+            tok = self.proj(tok) + self.series_emb(tags)     # (B, S, d): plane + contrast identity per series
+        else:
+            tok = self.proj(tok) + self.slot_emb             # (B, S, d)
         if self.use_meta and meta is not None:
             tok = tok + self.meta_mlp(meta.to(tok.dtype))
 
@@ -814,8 +921,14 @@ class StudyNetV2(nn.Module):
             tok = self.slot_attn(tok, src_key_padding_mask=~present.bool())
             tok = torch.nan_to_num(tok)      # a fully-padded row cannot occur (bags are never
                                              # emptied), but a NaN here would be silent
-        w = present.to(tok.dtype).unsqueeze(-1)
-        pooled = (tok * w).sum(1) / w.sum(1).clamp_min(1e-6)
+        if tags is not None:
+            # every-series readout: mean within each (plane, contrast) cell, then mean over the cells present, so a
+            # study holding two series of one cell does not count that cell twice (§4.5)
+            w = self.cell_weights(present, tags).to(tok.dtype).unsqueeze(-1)
+            pooled = (tok * w).sum(1)
+        else:
+            w = present.to(tok.dtype).unsqueeze(-1)
+            pooled = (tok * w).sum(1) / w.sum(1).clamp_min(1e-6)
         spread = None
         if self.head_std is not None:
             # Masked population std across the present series; 0 for a single-series study. The +1e-6 keeps the
@@ -874,6 +987,24 @@ class StudyNetV2(nn.Module):
         if return_pooled:
             return out, pooled
         return out
+
+    def series_emb(self, tags: torch.Tensor) -> torch.Tensor:
+        """(..., 2) (plane_id, contrast_id) -> (..., d): plane_emb + contrast_emb (every-series mode)."""
+        t = tags.long()
+        return self.plane_emb[t[..., 0]] + self.contrast_emb[t[..., 1]]
+
+    @staticmethod
+    def cell_weights(present: torch.Tensor, tags: torch.Tensor) -> torch.Tensor:
+        """(B, S) weights summing to 1 per study: 1 / (n series in its (plane, contrast) cell * n cells present)."""
+        from .series_tags import N_CONTRAST, N_PLANE
+        p = present.float()
+        cell = tags[..., 0].long() * N_CONTRAST + tags[..., 1].long()                       # (B, S)
+        oh = torch.nn.functional.one_hot(cell.clamp(0, N_PLANE * N_CONTRAST - 1),
+                                         N_PLANE * N_CONTRAST).float() * p.unsqueeze(-1)  # (B, S, 12)
+        cnt = oh.sum(1)                                                                    # (B, 12)
+        n_cells = (cnt > 0).sum(1).clamp_min(1).float()                                    # (B,)
+        per = (oh * (1.0 / cnt.clamp_min(1.0)).unsqueeze(1)).sum(-1)                       # (B, S) 1 / cell count
+        return per * p / n_cells.unsqueeze(1)
 
     def _cls_reweight(self, f, score, idx, present, meta, b, s, k):
         """Query arm, join "reweight", cls base: per-label triplet attention.
@@ -1121,6 +1252,48 @@ class StudyNetV2(nn.Module):
         n_train = sum(q.numel() for q in self.encoder.parameters() if q.requires_grad)
         return wrapped, n_train
 
+    def apply_factor_lora_adapters(self, n_blocks: int, r: int, alpha: float, slot_names: list[str] | None,
+                                   targets: tuple[str, ...] | None = None) -> tuple[int, int]:
+        """Grouped series adapters (NEXT_STEPS_series_adapters.md, arm `zebu`) on the last ``n_blocks`` blocks.
+
+        Every series is tagged (plane, contrast) from its SLOT name: plane SAG/COR/AX -> 0/1/2; contrast FLUID_FS ->
+        0 (FS_FLUID), T1 -> 1, FLUID_NOFS -> 2 (NONFS_FLUID). Base weights keep whatever trainability they had
+        (call after ``unfreeze_last``). -> (n_wrapped_layers, n_adapter_params).
+        """
+        from .lora import DEFAULT_TARGETS, apply_factor_lora
+        if self._cnn or not self._tapped:
+            raise ValueError("factor-LoRA needs the ViT tapped block loop (patch tokens on)")
+        if self.encoder2 is not None or self.window_mil:
+            raise ValueError("factor-LoRA is wired for the single-encoder CLS/query path only")
+        dev = self.head.weight.device
+        if self.series_tags:
+            # every-series mode (tapeti): tags arrive per SERIES through forward(tags=...); contrast id 3 (OTHER) is
+            # FactorLoRALinear's "no contrast adapter" row (n_contrast=3 below)
+            if slot_names is not None:
+                raise ValueError("every-series mode takes per-series tags; slot_names must be None")
+        else:
+            plane = {"SAG": 0, "COR": 1, "AX": 2}
+            tags = []
+            for nm in slot_names:
+                p_, rest = nm.split("_", 1)
+                c_ = {"FLUID_FS": 0, "T1": 1, "FLUID_NOFS": 2}[rest]
+                tags.append((plane[p_], c_))
+            self.register_buffer("_flora_slot_tags", torch.tensor(tags, dtype=torch.long, device=dev),
+                                 persistent=False)
+        blocks = list(self.encoder.blocks)
+        first = len(blocks) - n_blocks
+        self._flora_by_block = {}
+        n_wr = 0
+        for i in range(first, len(blocks)):
+            mods = apply_factor_lora([blocks[i]], r, alpha, n_plane=3, n_contrast=3,
+                                     targets=tuple(targets) if targets else DEFAULT_TARGETS)
+            for m in mods:
+                m.to(dev)
+            self._flora_by_block[i] = mods
+            n_wr += len(mods)
+        n_ad = sum(q.numel() for n_, q in self.named_parameters() if ".flora_" in n_)
+        return n_wr, n_ad
+
     def set_grad_ckpt(self, on: bool = True) -> None:
         """Activation checkpointing over the encoder blocks (both forward paths). Same math, less memory, ~30 % more
         compute. Needed when LoRA puts trainable layers in ALL blocks, so backward stores every block's activations."""
@@ -1131,7 +1304,8 @@ class StudyNetV2(nn.Module):
     def param_groups(self, lr_encoder: float, lr_new: float,
                      weight_decay: float = config.WEIGHT_DECAY,
                      lora_lr_ratio: float = 0.0, lr_xview: float | None = None,
-                     encoder_weight_decay: float | None = None) -> list[dict]:
+                     encoder_weight_decay: float | None = None,
+                     flora_lr: float | None = None, flora_lr_ratio: float = 16.0) -> list[dict]:
         """Optimizer groups. ``lora_lr_ratio`` > 0 enables LoRA+ (Hayou et al., ICML 2024).
 
         ``encoder_weight_decay`` (None = ``weight_decay``) sets the decay of the encoder groups only, e.g. the
@@ -1146,6 +1320,15 @@ class StudyNetV2(nn.Module):
             enc_named += [(f"encoder2.{n}", p) for n, p in self.encoder2.named_parameters()
                           if p.requires_grad]
         enc_wd = weight_decay if encoder_weight_decay is None else encoder_weight_decay
+        fl_groups: list[dict] = []
+        if flora_lr is not None:
+            fa = [p for n, p in enc_named if n.endswith("flora_A")]
+            fb = [p for n, p in enc_named if n.endswith(("flora_Bp", "flora_Bc"))]
+            if not fa or not fb:
+                raise ValueError("flora_lr given but the encoder has no factor-LoRA parameters")
+            enc_named = [(n, p) for n, p in enc_named if ".flora_" not in n]
+            fl_groups = [{"params": fa, "lr": flora_lr, "weight_decay": enc_wd, "name": "flora_A"},
+                         {"params": fb, "lr": flora_lr * flora_lr_ratio, "weight_decay": enc_wd, "name": "flora_B"}]
         if lora_lr_ratio > 0:
             def _is(n: str, *suf: str) -> bool:
                 return any(n.endswith(x) for x in suf)
@@ -1172,8 +1355,8 @@ class StudyNetV2(nn.Module):
             if name.startswith("xv_lq.") and name.endswith(("anchor_mm", "log_sigma")):
                 no_decay.append(p)                             # mm positions / radii: decay would pull them to 0
                 continue
-            (no_decay if (p.ndim <= 1 or name == "slot_emb") else new).append(p)
-        groups = enc_groups + [
+            (no_decay if (p.ndim <= 1 or name in ("slot_emb", "plane_emb", "contrast_emb")) else new).append(p)
+        groups = enc_groups + fl_groups + [
             {"params": new, "lr": lr_new, "weight_decay": weight_decay},
             {"params": no_decay, "lr": lr_new, "weight_decay": 0.0},
         ]
