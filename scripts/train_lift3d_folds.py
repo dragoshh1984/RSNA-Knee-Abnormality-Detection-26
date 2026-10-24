@@ -102,6 +102,15 @@ def parse() -> argparse.Namespace:
     ap.add_argument("--roi-scale", type=float, default=1.0,
                     help="kouprey --features tokens: multiply every ROI side except 'whole' (centres unchanged)")
     ap.add_argument("--roi-jit-mm", type=float, default=4.0, help="kouprey --route: per-ROI translation jitter (train only)")
+    ap.add_argument("--route-head", choices=list(K.HEAD_MODES), default="roi",
+                    help="kouprey token routing head: roi = original (same-ROI findings rank identically); finding = + "
+                         "per-finding embedding; compartment = finding + lateral crop mirrored onto medial, medial/lateral "
+                         "meniscus and OA share one task embedding (Spirit-Bomb side sharing)")
+    ap.add_argument("--anywhere-max", action="store_true",
+                    help="kouprey --route-head finding|compartment: Contusion/Fracture = max logit over every ROI")
+    ap.add_argument("--train-label-table", type=Path, default=None,
+                    help="training targets from this table (e.g. cache/labels_v2jev_mean/report_labels_v2jev_mean.csv); "
+                         "the loss is fitted to it, every holdout/train/hard metric stays on the default v2+gold labels")
     ap.add_argument("--int-aug", type=float, default=0.0, help="kouprey: per-series gamma/contrast/bias jitter strength (train only)")
     ap.add_argument("--ema", type=float, default=0.0,
                     help="weight EMA decay (dualstage.ema.ModelEma, warm-up ramp); 0 = off. Validation, checkpoint "
@@ -173,6 +182,12 @@ def parse() -> argparse.Namespace:
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.workers = min(a.workers, 12)
+    if (a.route_head != "roi" or a.anywhere_max) and not (a.arm == "kouprey" and a.route and a.features in ("tokens", "slicetok")):
+        ap.error("--route-head finding|compartment / --anywhere-max need --arm kouprey --route --features tokens|slicetok")
+    if a.anywhere_max and a.route_head == "roi":
+        ap.error("--anywhere-max needs --route-head finding or compartment")
+    if a.train_label_table is not None and not a.train_label_table.exists():
+        ap.error(f"--train-label-table {a.train_label_table} does not exist")
     if a.olinguito_col_lr_mult != 1.0 and (a.olinguito_ckpt is None or a.olinguito_mode != "concat"
                                            or a.olinguito_inject != "adapter"):
         ap.error("--olinguito-col-lr-mult needs --olinguito-ckpt, --olinguito-mode concat and --olinguito-inject adapter")
@@ -213,6 +228,16 @@ class Ctx:
         self.present = np.stack([e.present for e in self.entries])
         self.train_df = pd.read_csv(PROJECT / "data" / "train.csv")
         self.Y, self.W, self.label_src = load_targets(self.train_df, self.uids)
+        self.Ytr = self.Y                                   # loss targets; == Y unless --train-label-table
+        if getattr(a, "train_label_table", None) is not None:
+            Yt, Wt, src = load_targets(self.train_df, self.uids, table=str(a.train_label_table))
+            covered = Wt.sum(1) > 0
+            self.Ytr = self.Y.copy()
+            self.Ytr[covered] = Yt[covered]
+            flips = int(((self.Ytr > 0.5) != (self.Y > 0.5)).sum())
+            log(f"TRAIN LABEL TABLE {src}: {int(covered.sum())} studies covered; target mean {self.Y.mean():.4f} -> "
+                f"{self.Ytr.mean():.4f}; {flips} cells flip at 0.5; holdout still scored on the default labels")
+            self.label_src = f"{self.label_src} | train targets: {src}"
         fdf = pd.read_csv(PROJECT / "cache" / "folds_k5_reporthash.csv")
         self.folds = fdf.set_index("StudyInstanceUID").loc[self.uids, "fold"].to_numpy()
         self.keep = self.W.sum(1) > 0
@@ -298,7 +323,8 @@ def build_net(a):
         return K.TokenRoutedNet(c_tok=c)
     if a.arm == "kouprey" and a.features in ("tokens", "slicetok"):
         src = (a.token_cache or K.TOKENS) if a.features == "tokens" else K.SLICETOK
-        return K.TokenRoutedNet(c_tok=int(json.loads((src / "meta.json").read_text())["shape"][-1]))
+        return K.TokenRoutedNet(c_tok=int(json.loads((src / "meta.json").read_text())["shape"][-1]),
+                                head_mode=a.route_head, anywhere_max=a.anywhere_max)
     if a.arm == "kouprey":
         base = K.TriadNet(ckpt=a.triad_ckpt) if a.encoder == "triad" else K.KoupreyNet(width=a.width)
         if a.encoder == "triad" and a.freeze_stages >= 0:
@@ -605,7 +631,7 @@ def run_lr_range(a, ctx, dev):
             for g in opt.param_groups:
                 g["lr"] = lrs[step] * g["mult"]
             z, sel = forward(a, net, items, ctx, dev, True, gen)
-            y = torch.from_numpy(ctx.Y[sel]).to(dev).float()
+            y = torch.from_numpy(ctx.Ytr[sel]).to(dev).float()
             w = torch.from_numpy(ctx.W[sel]).to(dev).float()
             loss = weighted_bce(z, y, w)
             lv = float(loss.detach())
@@ -694,7 +720,7 @@ def run_fold(a, ctx, fold, dev):
     net.eval()
     with torch.no_grad():
         z0, sel0 = forward(a, net, first, ctx, dev, False, None)
-        y0 = torch.from_numpy(ctx.Y[sel0]).to(dev).float()
+        y0 = torch.from_numpy(ctx.Ytr[sel0]).to(dev).float()
         w0 = torch.from_numpy(ctx.W[sel0]).to(dev).float()
         init_loss = float(weighted_bce(z0, y0, w0))
         init_expected = float((F.binary_cross_entropy_with_logits(torch.zeros_like(y0), y0, reduction="none") * w0).mean())
@@ -723,7 +749,7 @@ def run_fold(a, ctx, fold, dev):
         t_ep, tot, n_ok, skipped, p_tr, y_tr, rows = time.time(), 0.0, 0, 0, [], [], []
         for items in loader(a, ctx, tr, train=train_aug, shuffle=True, gen_seed=fold * 1000 + ep):
             z, sel = forward(a, net, items, ctx, dev, train_aug, gen)
-            y = torch.from_numpy(ctx.Y[sel]).to(dev).float()
+            y = torch.from_numpy(ctx.Ytr[sel]).to(dev).float()
             w = torch.from_numpy(ctx.W[sel]).to(dev).float()
             loss = weighted_bce(z, y, w)
             if a.aux_stage3 > 0:                     # colugo: auxiliary stage3 BCE, same targets and weights
@@ -941,7 +967,9 @@ def main() -> None:
                            "jitter": bool(a.jitter and a.arm in ("tamaraw", "kouprey")), "jitter_scale": a.jitter_scale,
                            "readout": ("GAP||GMP -> MLP" if kou else f"top-{a.topk} of {a.readout}^3" if a.arm == "tamaraw" else f"top-{a.topk_frac} per series -> max"),
                            "patience": a.patience, "labels": ctx.label_src, "overfit": a.overfit,
-                           "mixed_position_rule": "ref-slot centre; slots >100 mm away absent"}},
+                           "mixed_position_rule": "ref-slot centre; slots >100 mm away absent",
+                           "route_head": a.route_head, "anywhere_max": bool(a.anywhere_max),
+                           "train_label_table": (str(a.train_label_table) if a.train_label_table else None)}},
               open(a.out / "scores_folds.json", "w"), indent=1)
     write_report(a.out, title=a.out.name)
     log("---- summary ----")

@@ -43,6 +43,42 @@ from .window_mil import (DepthGRU, WindowHead, max_over_series, pool_over_series
 FUSION_MODES = ("", "cat", "sum", "gate", "film")
 
 
+class SliceCombiner(nn.Module):
+    """Learned 1x1xN slice combiner (NEXT_STEPS_beyond_0950.md idea 7.1, --slice-stem N).
+
+    Mixes the N neighbouring slices of a window (``v2data.load_triplets(width=N)``) into the 3 input channels the
+    pretrained encoder expects: ``out[c] = sum_n weight[c, n] * x[n] + bias[c]``, one shared linear map per pixel.
+    Initialised to the current triplet exactly: weight[c, h - 1 + c] = 1 (h = N // 2), every other weight and the
+    bias 0, so at step 0 the output IS the (c-1, c, c+1) triplet, bit for bit. Computed in fp32 as an explicit
+    multiply-accumulate (no matmul: TF32 / fp16 autocast would round the identity), on [0, 1] intensities before
+    the ImageNet normalisation (which is per channel, so the mix must come first).
+    """
+
+    def __init__(self, n_slices: int) -> None:
+        super().__init__()
+        if n_slices < 3 or n_slices % 2 == 0:
+            raise ValueError(f"slice combiner needs an odd number of slices >= 3, got {n_slices}")
+        self.n_slices = int(n_slices)
+        h = self.n_slices // 2
+        w = torch.zeros(3, self.n_slices)
+        for c in range(3):
+            w[c, h - 1 + c] = 1.0
+        self.weight = nn.Parameter(w)
+        self.bias = nn.Parameter(torch.zeros(3))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """``x`` (M, N, H, W) float in [0, 1] -> (M, 3, H, W) float32."""
+        if x.shape[1] != self.n_slices:
+            raise ValueError(f"slice combiner built for {self.n_slices} slices, got {x.shape[1]} channels")
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            x = x.float()
+            w = self.weight.float()
+            out = self.bias.float().view(1, 3, 1, 1).expand(x.shape[0], 3, x.shape[2], x.shape[3])
+            for n in range(self.n_slices):
+                out = out + w[:, n].view(1, 3, 1, 1) * x[:, n:n + 1]
+        return out
+
+
 def _make_encoder(backbone: str, pretrained: bool, img: int) -> nn.Module:
     """``radio:<version>``, ``tips:<hf repo or dir>`` or a timm model name."""
     if backbone.startswith("radio:"):
@@ -99,9 +135,99 @@ class CnnPatchEncoder(nn.Module):
         self.stride = int(stride)
         self.num_features = int(self.net.feature_info.channels()[self.stage])
         self.grid: int | None = None            # set on the first forward; used by the coordinate code
+        # Grouped series adapters (apply_factor_lora); empty = off, and then forward_tokens is the plain timm call.
+        self._flora_stages: dict[str, list] = {}
+        self._grad_ckpt = False
 
-    def forward_tokens(self, x: torch.Tensor) -> torch.Tensor:
-        f = self.net(x)[self.stage]                                  # (N, C, H, W)
+    FLORA_BLOCKS = ("TransformerBlock2d", "ConvNeXtBlock")    # timm maxxvit (CoAtNet) / convnext block classes
+
+    def _tap_name(self) -> str:
+        """Name of the FeatureListNet child whose output is feature ``self.stage`` (e.g. 'stages_2' at stride 16)."""
+        names = [n for n, _ in self.net.items() if n in self.net.return_layers]
+        return names[self.stage]
+
+    def apply_factor_lora(self, r: int, alpha: float, n_blocks: int, targets: tuple[str, ...],
+                          n_plane: int = 3, n_contrast: int = 3) -> dict[str, list]:
+        """Wrap the per-pixel 'Linear' layers (``targets``, default qkv/proj/fc1/fc2) of the adaptable blocks of every
+        stage up to and including the tapped one; ``n_blocks`` > 0 keeps only the last ``n_blocks`` of those blocks,
+        <= 0 takes all. -> {stage name: wrapped modules}.
+
+        Adaptable = a block made of token-wise Linear maps, the analogue of a ViT block: CoAtNet ``TransformerBlock2d``
+        (1x1 convs on NCHW) and ``ConvNeXtBlock`` (``nn.Linear`` on channels-last). CoAtNet's MBConv blocks are not
+        adapted (their only fc1/fc2 are the squeeze-excite convs on a pooled vector). Stages after the tap never reach
+        the readout, so they are neither adapted nor run on this path.
+          CoAtNet-RMLP-2 @16: stages_2 (14 blocks x qkv/proj/fc1/fc2 = 56 layers).
+          ConvNeXt(-V2)-B @16: stages_0..2 (3 + 3 + 27 blocks x fc1/fc2 = 66 layers).
+        """
+        from .lora import apply_factor_lora_cnn
+        if self._flora_stages:
+            raise RuntimeError("factor-LoRA already applied to this encoder")
+        tap = self._tap_name()
+        blocks: list[tuple[str, nn.Module]] = []
+        for name, mod in self.net.items():
+            for blk in getattr(mod, "blocks", []):
+                if type(blk).__name__ in self.FLORA_BLOCKS:
+                    blocks.append((name, blk))
+            if name == tap:
+                break
+        if n_blocks > 0:
+            blocks = blocks[-n_blocks:]
+        if not blocks:
+            raise ValueError(f"{type(self.net).__name__}: no {self.FLORA_BLOCKS} blocks at or before the tapped stage {tap}")
+        out: dict[str, list] = {}
+        for name, blk in blocks:
+            mods = apply_factor_lora_cnn([blk], r, alpha, n_plane, n_contrast, targets=targets)
+            if mods:
+                out.setdefault(name, []).extend(mods)
+        if not out:
+            raise ValueError(f"factor-LoRA wrapped 0 layers: targets {targets} match no Linear / 1x1 conv in the "
+                             f"blocks of {[n for n, _ in blocks][:3]}...")
+        self._flora_stages = out
+        return out
+
+    @staticmethod
+    def _run_flora_stage(mod: nn.Module, mods: list, x: torch.Tensor, row_tags: torch.Tensor) -> torch.Tensor:
+        # tags are SET INSIDE the (checkpointed) call, so backward recomputation sees the same per-row tags
+        # (memory `stateful-adapter-checkpointing`); cleared afterwards so a stale tensor can never be reused
+        for m in mods:
+            m.tags = row_tags
+        try:
+            return mod(x)
+        finally:
+            for m in mods:
+                m.tags = None
+
+    def _forward_flora(self, x: torch.Tensor, row_tags: torch.Tensor | None) -> torch.Tensor:
+        """The FeatureListNet walk, stopping at the tapped stage, with adapter stages run under their tags.
+
+        Checkpointing mirrors timm's FeatureListNet (stem not checkpointed, every later stage checkpointed as a
+        whole) but uses our own non-reentrant call per stage, never timm's, so the adapter tags travel into the
+        recomputation. The stage after the tap (unused by the readout) is skipped instead of run-and-discarded."""
+        if row_tags is None:
+            raise RuntimeError("factor-LoRA CNN encoder needs row_tags")
+        ckpt = self._grad_ckpt and self.training and torch.is_grad_enabled()
+        tap = self._tap_name()
+        for i, (name, mod) in enumerate(self.net.items()):
+            mods = self._flora_stages.get(name)
+            if mods:
+                if ckpt:
+                    x = torch.utils.checkpoint.checkpoint(self._run_flora_stage, mod, mods, x, row_tags,
+                                                          use_reentrant=False)
+                else:
+                    x = self._run_flora_stage(mod, mods, x, row_tags)
+            elif ckpt and i > 0:
+                x = torch.utils.checkpoint.checkpoint(mod, x, use_reentrant=False)
+            else:
+                x = mod(x)
+            if name == tap:
+                return x
+        raise RuntimeError(f"tapped stage {tap} not reached")
+
+    def forward_tokens(self, x: torch.Tensor, row_tags: torch.Tensor | None = None) -> torch.Tensor:
+        if self._flora_stages:
+            f = self._forward_flora(x, row_tags)                     # (N, C, H, W)
+        else:
+            f = self.net(x)[self.stage]                              # (N, C, H, W)
         if self.grid is None:
             if f.shape[-1] != f.shape[-2]:
                 raise ValueError(f"non-square CNN feature map {tuple(f.shape[-2:])}")
@@ -116,6 +242,7 @@ class CnnPatchEncoder(nn.Module):
         if not hasattr(self.net, "set_grad_checkpointing"):
             raise ValueError(f"{type(self.net).__name__} does not support gradient checkpointing")
         self.net.set_grad_checkpointing(on)
+        self._grad_ckpt = bool(on)               # read by the factor-LoRA path, which checkpoints stages itself
 
 
 class TripletAttentionPool(nn.Module):
@@ -241,7 +368,8 @@ class StudyNetV2(nn.Module):
                  xv_lq_heads: int = 4, xv_lq_sigma_focal_mm: float = 15.0,
                  xv_lq_sigma_diffuse_mm: float = 40.0, xv_lq_anchor_init: str = "anatomical",
                  xv_lq_anchor_spread_mm: float = 35.0, xv_lq2: str = "",
-                 series_tags: bool = False, encoder_img: int = 0) -> None:
+                 series_tags: bool = False, encoder_img: int = 0,
+                 vit_adapter: dict | None = None, slice_stem: int = 0) -> None:
         super().__init__()
         # Encoder input resolution, when it differs from the cache's ``img`` (docs/analysis_d4_blend.md, DINOv3 arms):
         # the cached 336 px triplets are bilinearly resized to ``encoder_img`` right before the encoder. Its purpose is
@@ -590,6 +718,34 @@ class StudyNetV2(nn.Module):
         if xv_lq2 and self.xv_lq2 is None:
             raise ValueError("xv_lq2 needs xv_lq (a geometry query row) as the first query head")
 
+        # ------------------------------------------------------------- ViT-Adapter (src/dualstage/vit_adapter.py) ---
+        # Conv spatial prior + injector/extractor interactions inside the hand-rolled block loop. Built LAST through
+        # build_fresh (own seed, global generator restored), so the base modules' init and every later draw match the
+        # flags-off model. None (default): nothing constructed, no state-dict key, `_encode` unchanged.
+        self.vit_adapter = None
+        self.vit_adapter_cfg: dict | None = None
+        if vit_adapter is not None:
+            from . import vit_adapter as va_mod
+            from .xview import build_fresh
+            bad = [n_ for n_, on in (("cnn: encoder", self._cnn), ("radio:", self._radio),
+                                     ("backbone2/fusion", self.encoder2 is not None),
+                                     ("kiang/jerboa (insert into the block loop)", self._xv_insert_at >= 0)) if on]
+            if bad:
+                raise ValueError(f"vit_adapter is wired for a single timm ViT on the tapped path; not with {bad}")
+            if not self._tapped:
+                raise ValueError("vit_adapter needs the tapped encoder path (a patch-token readout: query arm, "
+                                 "window-MIL, spatial pool, dpt)")
+            cfg = va_mod.normalise_cfg(vit_adapter, len(self.encoder.blocks))
+            self.vit_adapter = build_fresh(cfg["seed"], lambda: va_mod.ViTAdapter(
+                self.feat_dim, self._grid, len(self.encoder.blocks), cfg))
+            self.vit_adapter_cfg = cfg
+
+        # ------------------------------------------------------------- learned slice combiner (--slice-stem N) ---
+        # Deterministic identity-triplet init (no RNG draw), built last: 0 (default) constructs nothing, adds no
+        # state-dict key, and `in_slices` stays 3, so every existing model and data path is unchanged.
+        self.slice_stem = SliceCombiner(int(slice_stem)) if slice_stem else None
+        self.in_slices = int(slice_stem) if slice_stem else 3
+
     def zero_tap(self, i: int) -> None:
         """Make pyramid level ``i`` a constant-zero map: the level stays in the graph but
         carries no information.
@@ -684,7 +840,16 @@ class StudyNetV2(nn.Module):
             # No-grad (eval / inference): encode in fixed image chunks, resizing per chunk. CoAtNet-2 @384 (dama) in fp32
             # does not fit 4 studies x 36 triplets at once next to its optimizer + EMA; images are encoded independently
             # and BatchNorm is in eval mode, so chunking changes memory only. Training keeps the single call.
-            if not torch.is_grad_enabled() and x.shape[0] > self.CNN_EVAL_CHUNK:
+            if self._flora_by_block:
+                # grouped series adapters: per-row (plane, contrast) tags travel with their image rows
+                if row_tags is None:
+                    raise RuntimeError("factor-LoRA model needs row_tags in _encode")
+                if not torch.is_grad_enabled() and x.shape[0] > self.CNN_EVAL_CHUNK:
+                    patch = torch.cat([self.encoder.forward_tokens(self._resize_in(c), tg_c) for c, tg_c in
+                                       zip(x.split(self.CNN_EVAL_CHUNK), row_tags.split(self.CNN_EVAL_CHUNK))])
+                else:
+                    patch = self.encoder.forward_tokens(self._resize_in(x), row_tags)
+            elif not torch.is_grad_enabled() and x.shape[0] > self.CNN_EVAL_CHUNK:
                 patch = torch.cat([self.encoder.forward_tokens(self._resize_in(c))
                                    for c in x.split(self.CNN_EVAL_CHUNK)])
             else:
@@ -694,7 +859,29 @@ class StudyNetV2(nn.Module):
         x = self._resize_in(x)
         if not self._tapped:
             return self.encoder(x), None, None
+        if self.vit_adapter is not None and not torch.is_grad_enabled() and x.shape[0] > self.VIT_ADAPTER_EVAL_CHUNK:
+            # No-grad: encode in image chunks (images are independent: LayerNorm / GroupNorm are per sample), so eval
+            # memory is bounded whatever the batch (the indri k16 Kaggle OOM, EXPERIMENTS.md 2026-10-12 08:30).
+            # Only on the adapter path, so every existing model's numerics are untouched.
+            cs = self.VIT_ADAPTER_EVAL_CHUNK
+            tgs = row_tags.split(cs) if row_tags is not None else [None] * len(x.split(cs))
+            parts = [self._encode_vit(xc, xgeo, tc) for xc, tc in zip(x.split(cs), tgs)]
+            cls = torch.cat([p_[0] for p_ in parts])
+            patch = torch.cat([p_[1] for p_ in parts]) if parts[0][1] is not None else None
+            taps = [torch.cat([p_[2][j] for p_ in parts]) for j in range(len(parts[0][2]))]
+            return cls, patch, taps
+        return self._encode_vit(x, xgeo, row_tags)
+
+    VIT_ADAPTER_EVAL_CHUNK = 64
+
+    def _encode_vit(self, x: torch.Tensor, xgeo: dict | None, row_tags: torch.Tensor | None):
+        """The tapped ViT block loop of `_encode` (input already resized). ViT-Adapter hooks run only when built."""
         enc = self.encoder
+        va = self.vit_adapter
+        ckpt = getattr(self, "_grad_ckpt", False) and self.training and torch.is_grad_enabled()
+        c = None
+        if va is not None:
+            c = (torch.utils.checkpoint.checkpoint(va.spm, x, use_reentrant=False) if ckpt else va.spm(x))
         pe = enc._pos_embed(enc.patch_embed(x))
         if isinstance(pe, tuple):
             # timm Eva (DINOv3): _pos_embed returns (tokens, rotary embedding) and applies patch_drop itself; every
@@ -709,6 +896,8 @@ class StudyNetV2(nn.Module):
                 self._xv_pre = t.detach()
             if i == self._xv_insert_at:
                 t = self._xv_mix(t, xgeo)
+            if va is not None and i in va.inject_at:
+                t = self._va_inject(va.injectors[va.inject_at[i]], t, c, ckpt)
             fl = self._flora_by_block.get(i) if self._flora_by_block else None
             if fl:
                 # grouped series adapters: tags are SET INSIDE the (checkpointed) call, so recomputation sees them
@@ -723,11 +912,22 @@ class StudyNetV2(nn.Module):
                 t = torch.utils.checkpoint.checkpoint(self._run_block, blk, t, rope, use_reentrant=False)
             else:
                 t = self._run_block(blk, t, rope)
+            if va is not None and i in va.extract_after:
+                ex = va.extractors[va.extract_after[i]]
+                pt = t[:, self._n_prefix:]
+                c = (torch.utils.checkpoint.checkpoint(ex, c, pt, use_reentrant=False) if ckpt else ex(c, pt))
             if (i + 1) in self._tap_set:
                 taps.append(t)                       # ascending depth, by construction
         t = enc.norm(t)
         patch = t[:, self._n_prefix:] if self._need_patch else None
         return t[:, 0], patch, taps
+
+    def _va_inject(self, inj: nn.Module, t: torch.Tensor, c: torch.Tensor, ckpt: bool) -> torch.Tensor:
+        """ViT-Adapter injector on the patch tokens; prefix tokens (CLS, registers) untouched."""
+        pfx = self._n_prefix
+        pt = t[:, pfx:]
+        new = torch.utils.checkpoint.checkpoint(inj, pt, c, use_reentrant=False) if ckpt else inj(pt, c)
+        return torch.cat([t[:, :pfx], new.to(t.dtype)], dim=1)
 
     CNN_EVAL_CHUNK = 24
 
@@ -798,9 +998,13 @@ class StudyNetV2(nn.Module):
             if tuple(tags.shape) != (b, s, 2):
                 raise ValueError(f"tags {tuple(tags.shape)} != (B, S, 2) = {(b, s, 2)}")
             tg = tags[idx[:, 0], idx[:, 1]].long()           # (N, 2) per present series
-        x = imgs[idx[:, 0], idx[:, 1]]                       # (N, K, 3, H, W)
+        x = imgs[idx[:, 0], idx[:, 1]]                       # (N, K, 3, H, W) -- (N, K, in_slices, H, W) with a stem
         n, k = x.shape[:2]
+        if x.shape[2] != self.in_slices:
+            raise ValueError(f"model takes {self.in_slices} slices per window, imgs carry {x.shape[2]}")
         x01 = x.reshape(n * k, *x.shape[2:]).float().div_(255.0)
+        if self.slice_stem is not None:
+            x01 = self.slice_stem(x01)                       # (N*K, N_slices, H, W) -> (N*K, 3, H, W)
         # RADIO conditions its own input and TIPSv2 takes [0, 1]
         x = x01 if self._skip_norm else (x01 - self.px_mean) / self.px_std
         row_tags = None
@@ -935,6 +1139,13 @@ class StudyNetV2(nn.Module):
             # sqrt differentiable at zero variance (d sqrt(x)/dx is infinite at 0).
             var = (((tok - pooled.unsqueeze(1)) ** 2) * w).sum(1) / w.sum(1).clamp_min(1e-6)
             spread = torch.sqrt(var + 1e-6)
+        qmix = getattr(self, "_qmix", None) if self.training else None
+        if qmix is not None:
+            # `aardvark` manifold mixup (training only, set per step by `set_query_mixup`; never set = no-op): the
+            # base readout's study features are mixed with the SAME (perm, lam) as the query outputs in
+            # `queries.LabelQueries._forward_study`, so the joined logit is a mix of two studies' features.
+            perm, lam = qmix
+            pooled = lam * pooled + (1.0 - lam) * pooled[perm]
         if self.label_q is not None:
             q = self.label_q.unsqueeze(0).expand(b, -1, -1)          # (B, T, d)
             a, _ = self.label_attn(q, tok, tok, key_padding_mask=~present.bool())
@@ -1087,6 +1298,14 @@ class StudyNetV2(nn.Module):
             self._g_sum.index_add_(0, slot, gm)
             self._g_n.index_add_(0, slot, torch.ones_like(gm))
         return t, (h1, h2)
+
+    def set_query_mixup(self, mix: tuple[torch.Tensor, float] | None) -> None:
+        """`aardvark`: (perm (B,) long on the model's device, lam) mixes the study features of the base readout AND
+        the per-finding query outputs for the NEXT training forward(s); None turns it off. Plain attributes (not
+        buffers), so state_dict / checkpoints are unchanged; ignored in eval mode."""
+        self._qmix = mix
+        if self.xv_lq is not None:
+            self.xv_lq._qmix = mix
 
     def fusion_report(self) -> dict[str, float]:
         """Mean gate weight on encoder 1, per slot, since the last call; resets."""
@@ -1261,10 +1480,13 @@ class StudyNetV2(nn.Module):
         (call after ``unfreeze_last``). -> (n_wrapped_layers, n_adapter_params).
         """
         from .lora import DEFAULT_TARGETS, apply_factor_lora
-        if self._cnn or not self._tapped:
-            raise ValueError("factor-LoRA needs the ViT tapped block loop (patch tokens on)")
-        if self.encoder2 is not None or self.window_mil:
-            raise ValueError("factor-LoRA is wired for the single-encoder CLS/query path only")
+        if not self._tapped:
+            raise ValueError("factor-LoRA needs the tapped encoder path (patch tokens on)")
+        # cnn: + window-MIL is allowed (2026-10-16, all-in-one arms): the CNN adapters run entirely inside
+        # encoder.forward_tokens with row_tags built in forward() BEFORE the readout dispatch, so the readout never
+        # sees them. The ViT block loop with window-MIL stays refused (untested).
+        if self.encoder2 is not None or (self.window_mil and not self._cnn):
+            raise ValueError("factor-LoRA is wired for the single-encoder CLS/query path (and cnn: + window-MIL) only")
         dev = self.head.weight.device
         if self.series_tags:
             # every-series mode (tapeti): tags arrive per SERIES through forward(tags=...); contrast id 3 (OTHER) is
@@ -1280,6 +1502,17 @@ class StudyNetV2(nn.Module):
                 tags.append((plane[p_], c_))
             self.register_buffer("_flora_slot_tags", torch.tensor(tags, dtype=torch.long, device=dev),
                                  persistent=False)
+        if self._cnn:
+            # cnn: encoder (CoAtNet / ConvNeXt): token-wise Linear layers of the blocks up to the tap; n_blocks <= 0 (full
+            # fine-tune, --unfreeze-last 0) = every such block, > 0 = the last n_blocks of them
+            by_stage = self.encoder.apply_factor_lora(r, alpha, n_blocks,
+                                                      tuple(targets) if targets else DEFAULT_TARGETS)
+            for ms in by_stage.values():
+                for m in ms:
+                    m.to(dev)
+            self._flora_by_block = by_stage
+            n_ad = sum(q.numel() for n_, q in self.named_parameters() if ".flora_" in n_)
+            return sum(len(ms) for ms in by_stage.values()), n_ad
         blocks = list(self.encoder.blocks)
         first = len(blocks) - n_blocks
         self._flora_by_block = {}
@@ -1305,7 +1538,9 @@ class StudyNetV2(nn.Module):
                      weight_decay: float = config.WEIGHT_DECAY,
                      lora_lr_ratio: float = 0.0, lr_xview: float | None = None,
                      encoder_weight_decay: float | None = None,
-                     flora_lr: float | None = None, flora_lr_ratio: float = 16.0) -> list[dict]:
+                     flora_lr: float | None = None, flora_lr_ratio: float = 16.0,
+                     lr_vit_adapter: float | None = None,
+                     lr_slice_stem: float | None = None) -> list[dict]:
         """Optimizer groups. ``lora_lr_ratio`` > 0 enables LoRA+ (Hayou et al., ICML 2024).
 
         ``encoder_weight_decay`` (None = ``weight_decay``) sets the decay of the encoder groups only, e.g. the
@@ -1345,9 +1580,15 @@ class StudyNetV2(nn.Module):
         else:
             enc_groups = [{"params": [p for _, p in enc_named], "lr": lr_encoder,
                            "weight_decay": enc_wd}]
-        new, no_decay, xv = [], [], []
+        new, no_decay, xv, va_dec, va_nd, stem = [], [], [], [], [], []
         for name, p in self.named_parameters():
             if name.startswith(("encoder.", "encoder2.")) or not p.requires_grad:
+                continue
+            if name.startswith("slice_stem."):             # slice combiner: own small lr, NO decay (it would pull
+                stem.append(p)                             # the identity-triplet init toward zero)
+                continue
+            if name.startswith("vit_adapter."):            # ViT-Adapter: own lr group (none exist when off)
+                (va_nd if (p.ndim <= 1 or name.endswith("rel_bias")) else va_dec).append(p)
                 continue
             if name.startswith(("xv_block.", "xv_pos.")):     # kiang / jerboa: own lr group (none exist when off)
                 xv.append(p)
@@ -1367,6 +1608,15 @@ class StudyNetV2(nn.Module):
                         "name": "xv"},
                        {"params": [p for p in xv if p.ndim <= 1], "lr": lr_xview, "weight_decay": 0.0,
                         "name": "xv_nd"}]
+        if va_dec or va_nd:
+            if lr_vit_adapter is None:
+                raise ValueError("model has ViT-Adapter parameters: pass lr_vit_adapter")
+            groups += [{"params": va_dec, "lr": lr_vit_adapter, "weight_decay": weight_decay, "name": "vit_adapter"},
+                       {"params": va_nd, "lr": lr_vit_adapter, "weight_decay": 0.0, "name": "vit_adapter_nd"}]
+        if stem:
+            if lr_slice_stem is None:
+                raise ValueError("model has slice-combiner parameters: pass lr_slice_stem")
+            groups += [{"params": stem, "lr": lr_slice_stem, "weight_decay": 0.0, "name": "slice_stem"}]
         # A fully frozen encoder (or --train-only) leaves empty groups; they contribute nothing
         # and OneCycleLR's per-group max_lr list must match the groups that exist.
         return [g for g in groups if g["params"]]

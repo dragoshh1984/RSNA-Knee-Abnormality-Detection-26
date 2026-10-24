@@ -1,0 +1,84 @@
+{
+ "cv_mean": 0.8826748471382841,
+ "cv_sd": 0.0,
+ "per_fold": {
+  "fold0": 0.8826748471382841
+ },
+ "per_fold_detail": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8826748471382841,
+   "best_epoch": 16,
+   "n_holdout": 881,
+   "hard": 0.7536346486626907,
+   "typical": 0.894418221211582,
+   "best_holdout_k8w16": 0.8833107429602706,
+   "hard_k8w16": 0.7552752922304043,
+   "typical_k8w16": 0.8948745197216259,
+   "best_holdout_k8w22": 0.8835411884376233,
+   "hard_k8w22": 0.7553217435166899,
+   "typical_k8w22": 0.8950034011916892
+  }
+ ],
+ "epochs": 60,
+ "img": 224,
+ "slices": 6,
+ "seed": 2026,
+ "wall_time_s": 8095,
+ "final_k_eval": [
+  "8w16",
+  "8w22"
+ ],
+ "cv_mean_k8w16": 0.8833107429602706,
+ "cv_mean_k8w22": 0.8835411884376233,
+ "variant": {
+  "design": "spirit",
+  "backbone": "vit_base_patch14_dinov2.lvd142m",
+  "spirit_crops": "cache/spirit_crops_v2jl",
+  "k_train": 2,
+  "k_eval": 4,
+  "batch": 4,
+  "epochs": 60,
+  "patience": 10,
+  "lr_encoder": 8e-06,
+  "lr_new": 0.001,
+  "unfreeze_last": 9,
+  "factor_lora": {
+   "r": 8,
+   "alpha": 16.0,
+   "lr": 1e-05,
+   "lr_ratio": 16.0,
+   "targets": "qkv,proj,fc1,fc2"
+  },
+  "ema_decay": 0.999,
+  "grad_ckpt": true,
+  "slice_jitter": 1.0,
+  "stack_drop_p": 0.2,
+  "affine_aug": true,
+  "train_label_table": "cache/labels_v2jev_mean/report_labels_v2jev_mean.csv",
+  "lr_schedule": "cosine",
+  "subset_n": 0,
+  "d": 256,
+  "heads": 8,
+  "layers": 2,
+  "ff": 1024,
+  "dropout": 0.1,
+  "n_freq": 8,
+  "min_mm": 4.0,
+  "max_mm": 256.0,
+  "bias_init": 1.0,
+  "maxcomp_topk": 16,
+  "encoder_img": 336,
+  "residual": true,
+  "residual_gate_init": 0.0,
+  "init_encoder": "models/indri{fsuf}/fold{fold}/best.pt",
+  "lr_start_frac": 0.3,
+  "residual_cfg": {
+   "base": "models/indri{fsuf}/fold{fold}/best.pt",
+   "base_k_eval": 6,
+   "base_train": "oof",
+   "base_k_train": 6,
+   "dualstage_cache": "cache/dualstage_24sl_336px"
+  }
+ }
+}

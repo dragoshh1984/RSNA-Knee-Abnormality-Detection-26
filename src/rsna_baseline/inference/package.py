@@ -12,7 +12,7 @@ import pandas as pd
 import torch
 
 from .. import config
-from ..config import (EVAL_BATCH, RULES_LEGACY, RULES_NATIVE, SLOTS, TARGETS,
+from ..config import (EVAL_BATCH, RULES_LEGACY, RULES_NATIVE, RULES_OPT_IN, SLOTS, TARGETS,
                       TIME_BUDGET)
 from ..data import annotate, build_cache, lat_of, pick_slots, walk
 from ..env import log
@@ -236,9 +236,17 @@ def adopt_config_globals(cfg):
     # and decoded under another gets pixels its weights never saw, with every shape
     # still agreeing, so an unrecognised name is refused rather than defaulted.
     rules = cfg.get("rules") or RULES_NATIVE
+    # `plane_fallback` is an opt-in rule with no legacy twin (absent from both dicts so that
+    # every pre-existing package keeps its exact rules); it decides which series fill the
+    # slots, so it travels with the member like the four above. Validated by its own owner.
+    opt_in = {k: v for k, v in rules.items() if k in RULES_OPT_IN}
+    for k, v in opt_in.items():
+        if v not in RULES_OPT_IN[k]:
+            raise WeightsError(f"the members record {k}={v!r}; this pipeline knows {RULES_OPT_IN[k]}")
     unknown = {k: v for k, v in rules.items()
-               if k not in RULES_NATIVE
-               or v not in (RULES_NATIVE[k], RULES_LEGACY[k])}
+               if k not in RULES_OPT_IN and (
+                   k not in RULES_NATIVE
+                   or v not in (RULES_NATIVE[k], RULES_LEGACY[k]))}
     if unknown:
         raise WeightsError(f"the members record pixel rules this pipeline cannot "
                            f"reproduce: {unknown}")

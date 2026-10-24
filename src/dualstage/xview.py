@@ -51,9 +51,22 @@ import torch.nn.functional as F
 from .window_mil import max_over_series, topk_prob_pool
 
 PATCH = 14
-IMG = 336
+IMG = 336                             # in-plane size of the 2D cache; set_image_size() changes it per process
 TOK = IMG // PATCH                    # 24
 TPI = TOK * TOK                       # tokens per image, 576
+
+
+def set_image_size(img: int) -> None:
+    """Point the token geometry at a 2D cache of ``img`` px (token grid img / PATCH).
+
+    Every function here reads IMG / TOK / TPI at call time, so one call before the first geometry is built is
+    enough. `XviewGeometry.from_manifest` calls it from the manifest's recorded ``img``; the deploy path
+    (`xview_deploy.geometry_for_chunk`) from the adopted pixel group. Default 336 = every existing arm."""
+    global IMG, TOK, TPI
+    img = int(img)
+    if img <= 0 or img % PATCH:
+        raise ValueError(f"image size {img} is not a positive multiple of the patch ({PATCH})")
+    IMG, TOK, TPI = img, img // PATCH, (img // PATCH) ** 2
 PLANES = ("Sagittal", "Coronal", "Axial")
 FS_SLOTS = ("SAG_FLUID_FS", "COR_FLUID_FS", "AX_FLUID_FS")
 
@@ -187,6 +200,7 @@ class XviewGeometry:
 
         t0 = time.time()
         man = lman.load(manifest_dir)
+        set_image_size(int(man.meta.get("img", 336)))
         slot_idx = {name: j for j, (name, _) in enumerate(_slots())}
         poses: dict[tuple[int, int], SeriesPose] = {}
         frames: list[StudyFrame | None] = [None] * len(uids)
@@ -220,7 +234,8 @@ class XviewGeometry:
             raise ValueError(f"{len(missing)} present 2D-cache slot-series are absent from the manifest, e.g. "
                              f"{missing[:3]} - the manifest and the cache disagree; refusing to guess")
         stats = {"n_studies": len(uids), "n_poses": len(poses), "n_frame_fail": n_fail,
-                 "n_slots_dropped_mixed_position": n_dropped, "seconds": round(time.time() - t0, 1)}
+                 "n_slots_dropped_mixed_position": n_dropped, "img": IMG, "token_grid": TOK,
+                 "seconds": round(time.time() - t0, 1)}
         log(f"  xview geometry: {stats}")
         return cls(poses, frames, M, ND, seed, stats)
 
@@ -243,6 +258,7 @@ class XviewGeometry:
 
         t0 = time.time()
         man = lman.load(manifest_dir)
+        set_image_size(int(man.meta.get("img", 336)))
         if len(man.series) != len(series_table) or not (
                 man.series["series_uid"].astype(str).to_numpy() == series_table["series_uid"].astype(str).to_numpy()
         ).all():
@@ -468,6 +484,51 @@ class BatchGeometry:
     def to(self, dev: torch.device) -> "BatchGeometry":
         return BatchGeometry(**{f.name: (getattr(self, f.name).to(dev) if torch.is_tensor(getattr(self, f.name))
                                          else getattr(self, f.name)) for f in fields(self)})
+
+
+def mirror_token_geometry(g: BatchGeometry, mirror: np.ndarray,
+                          negate_u: bool = True) -> tuple[torch.Tensor, torch.Tensor]:
+    """(xyz, ok) of `g` for studies whose IMAGES were mirrored by `train_v2_folds.mirror_bag` / `mirror_imgs`.
+
+    ``mirror`` (B,) bool over batch rows. The image mirror runs AFTER the affine augment, on the model's output
+    images, so it is a pure permutation of a series' output tokens: coronal / axial slots flip the width (patch
+    column c -> 23 - c; the patch-centre grid 14c + 6.5 is symmetric about 167.5, so the map is exact), sagittal slots
+    reverse the triplet order and the 3 channels (triplet t -> K-1-t; the centre channel, which fixes a token's
+    position, stays the centre). A mirrored token therefore shows exactly the anatomy of its permuted plain token,
+    and it is placed where that anatomy would sit in a RIGHT knee: canonical U negated (StudyFrame.mirror). Slot
+    planes follow the 2D-cache slot order (`_slots()`), the same rule the image mirror uses.
+
+    ``negate_u=False`` (`--mirror-geom reorder`, 2026-10-12): the SAME permutation, but the canonical U is NOT
+    negated, so every mirrored token keeps the canonical (left-knee) position of the anatomy it actually shows. The
+    image is still the mirror of the knee (appearance, pixel layout), but medial anatomy stays at medial coordinates
+    and therefore on the medial anchors. Motivation: the default (`negate`) places mirrored medial anatomy on the
+    LATERAL anchors while the side labels are kept (no swap), which measurably hurt the lateral findings (kokako
+    Lateral Meniscus -0.029). Note what reorder is NOT: keeping each token's own plain xyz without the permutation
+    would place the anatomy of column 23-c at column c's position, i.e. approximately the same U flip as `negate`.
+
+    Only xyz / ok are mirrored; every other BatchGeometry field stays the plain view's, so callers must refuse any
+    consumer of O / R / C / Nrm / tinv / slab (kiang, hellbender, tamandua, kowari, ringtail). The query rows read
+    xyz / ok only.
+    """
+    mirror = np.asarray(mirror, bool)
+    if mirror.shape != (g.B,):
+        raise ValueError(f"mirror has shape {mirror.shape}, batch has {g.B} studies")
+    planes = [p for _, p in _slots()]
+    if g.S != len(planes):
+        raise ValueError(f"mirror needs the {len(planes)}-slot cache order, batch has S={g.S}")
+    xyz = g.xyz.reshape(g.N, g.K, TOK, TOK, 3).clone()
+    ok = g.ok.reshape(g.N, g.K, TOK, TOK).clone()
+    for n in np.nonzero(mirror[g.study.numpy()])[0].tolist():
+        plane = planes[int(g.slot[n])]
+        if plane == "Sagittal":
+            xyz[n], ok[n] = xyz[n].flip(0), ok[n].flip(0)
+        elif plane in ("Coronal", "Axial"):
+            xyz[n], ok[n] = xyz[n].flip(2), ok[n].flip(2)
+        else:
+            raise ValueError(f"slot {int(g.slot[n])} has plane {plane!r}; no mirror rule")
+        if negate_u:
+            xyz[n, ..., 0] = -xyz[n, ..., 0]
+    return xyz.reshape(g.N * g.W, 3), ok.reshape(-1)
 
 
 # ============================================================================ 3. Neighbour index & sampling
@@ -1162,6 +1223,9 @@ class XviewAux:
             self.teacher = EmaTeacher(live, cfg.ema)
         self.tail = FrozenTail(model.encoder, first_trainable_block).to(dev) if cfg.needs_anchor else None
         self.gen = torch.Generator().manual_seed(int(cfg.seed) + 101)
+        # `mirror_token_geometry(negate_u=)` for mirrored studies (train aug and mirror TTA); the trainer sets False
+        # for --mirror-geom reorder. Default True = the original anchored-mirror behaviour.
+        self.mirror_negate_u = True
         self._acc: dict[str, list[float]] = {}
 
     # ---------------------------------------------------------------- bookkeeping
@@ -1200,13 +1264,18 @@ class XviewAux:
 
     # ---------------------------------------------------------------- per batch
     def prepare(self, sel: np.ndarray, centres: np.ndarray, theta: np.ndarray | None, present: np.ndarray,
-                k: int, train: bool, cols: np.ndarray | None = None) -> dict:
+                k: int, train: bool, cols: np.ndarray | None = None, mirror: np.ndarray | None = None) -> dict:
         """CPU geometry for one batch -> {"model": kwargs dict for StudyNetV2.forward(xgeo=...) or None, ...}.
-        ``cols``: every-series data path only (see `XviewGeometry.batch_geometry`)."""
+        ``cols``: every-series data path only (see `XviewGeometry.batch_geometry`).
+        ``mirror`` (B,) bool: studies whose images were anatomically mirrored (`mirror_token_geometry`)."""
         cfg = self.cfg
         t0 = time.time()
         g = self.geom.batch_geometry(sel, centres, theta, present, k, partner=(cfg.geometry == "partner"),
                                      **({"cols": cols} if cols is not None else {}))
+        if mirror is not None and bool(np.asarray(mirror).any()):
+            if cols is not None or not cfg.lq or cfg.geometry != "own":
+                raise ValueError("mirrored geometry is wired for the slot-cache query rows only (xyz / ok consumers)")
+            g.xyz, g.ok = mirror_token_geometry(g, mirror, negate_u=self.mirror_negate_u)
         if not train and getattr(self, "eval_rotate_deg", 0.0):
             # GEOMETRY-CONSISTENT TTA for the anchored family. `predict_member` refuses a PIXEL
             # transform here because the per-token anchors are fixed in patient mm and shifting

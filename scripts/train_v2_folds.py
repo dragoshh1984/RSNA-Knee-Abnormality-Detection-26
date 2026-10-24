@@ -35,7 +35,9 @@ from dualstage import cache_memmap, config as dcfg
 from dualstage.data import drop_slots, load_targets
 from dualstage.lora import DEFAULT_TARGETS
 from dualstage.v2data import load_triplets, normalise_meta
-from dualstage.v2model import StudyNetV2
+from dualstage.v2model import SliceCombiner, StudyNetV2
+from dualstage.robust_losses import asl_loss, elr_term, gce_loss
+from dualstage.sam import sam_perturb, sam_restore
 from rsna_baseline import config
 from rsna_baseline.config import TARGETS
 from rsna_baseline.env import log
@@ -143,7 +145,10 @@ def xview_config(args):
         ("--spatial-pool", bool(args.spatial_pool)), ("--multi-cls", bool(args.multi_cls)),
         ("--label-q", args.label_q > 0), ("--slot-attn", args.slot_attn > 0),
         ("--window-depth", args.window_depth not in ("", "none")),
-        ("--window-zsmooth", args.window_zsmooth not in ("", "none")), ("--mirror-p", args.mirror_p > 0),
+        ("--window-zsmooth", args.window_zsmooth not in ("", "none")),
+        # --mirror-p is allowed for the slot-cache QUERY rows (2026-10-11): they read only xyz / ok, which
+        # `xview.mirror_token_geometry` mirrors together with the pixels. Every other xview consumer stays refused.
+        ("--mirror-p", args.mirror_p > 0 and not (cfg.lq and not args.series_set)),
         ("--elastic-p", args.elastic_p > 0), ("--cutmix-p", args.cutmix_p > 0), ("--mixup-alpha", args.mixup_alpha > 0),
         ("--text-emb", args.text_emb is not None),
         # `--full-data` is allowed for the QUERY rows only. Verified 2026-09-18: in full-data mode `va` stays as
@@ -174,6 +179,83 @@ def xview_model_kwargs(args) -> dict:
                 xv_lq_sigma_focal_mm=cfg.lq_sigma_focal_mm, xv_lq_sigma_diffuse_mm=cfg.lq_sigma_diffuse_mm,
                 xv_lq_anchor_init=cfg.lq_anchor_init, xv_lq_anchor_spread_mm=cfg.lq_anchor_spread_mm,
                 xv_lq2=cfg.lq2)
+
+
+def vit_adapter_config(args) -> dict | None:
+    """--vit-adapter -> the StudyNetV2 `vit_adapter` dict (None when off). Validated against the model at build."""
+    if not int(args.vit_adapter):
+        return None
+    xcfg = getattr(args, "xview_cfg", None)
+    bad = [n for n, on in (("--backbone cnn:/radio:", args.backbone.startswith(("cnn:", "radio:"))),
+                           ("--backbone2/--fusion", bool(args.backbone2)),
+                           ("an xview anchor term (kowari/ringtail: the frozen tail would skip the injectors)",
+                            xcfg is not None and xcfg.needs_anchor),
+                           ("--xv-kiang/--xv-jerboa", xcfg is not None and (xcfg.kiang or xcfg.jerboa))) if on]
+    if bad:
+        raise SystemExit(f"--vit-adapter is not wired together with {bad}")
+    return {"blocks": [int(b) for b in str(args.vit_adapter_blocks).split(",") if b.strip()],
+            "dim": int(args.vit_adapter_dim)}
+
+
+def validate_objective_flags(args) -> None:
+    """Refuse combinations the classification-SOTA flags are not wired for (no-op at the defaults)."""
+    if args.loss != "bce" and (args.ordinal or args.pos_weight):
+        raise SystemExit("--loss replaces the main BCE; it is not wired with --ordinal / --pos-weight")
+    for nm_, v_ in (("--aucm-bce-mix", args.aucm_bce_mix), ("--gce-bce-mix", args.gce_bce_mix)):
+        if not 0.0 <= v_ < 1.0:
+            raise SystemExit(f"{nm_} must be in [0, 1), got {v_}")
+    if args.loss == "gce" and not 0.0 < args.gce_q <= 1.0:
+        raise SystemExit(f"--gce-q must be in (0, 1], got {args.gce_q}")
+    if args.elr_lambda < 0 or args.sam_rho < 0 or args.query_mixup_alpha < 0:
+        raise SystemExit("--elr-lambda / --sam-rho / --query-mixup-alpha must be >= 0")
+    if args.elr_lambda > 0:
+        bad = [n_ for n_, on in (("--query-mixup-alpha", args.query_mixup_alpha > 0),
+                                 ("--mixup-alpha", args.mixup_alpha > 0), ("--cutmix-p", args.cutmix_p > 0),
+                                 ("--mirror-p with --mirror-swap 1", args.mirror_p > 0 and bool(args.mirror_swap)),
+                                 ("--ordinal", bool(args.ordinal))) if on]
+        if bad:
+            raise SystemExit(f"--elr-lambda keeps a per-STUDY prediction target; not wired with {bad} (they mix "
+                             f"studies or swap label columns, so a prediction no longer belongs to one study's row)")
+    if args.sam_rho > 0 and args.rank_lambda > 0:
+        raise SystemExit("--sam-rho runs the forward twice; the ranking bank would be pushed twice per step")
+    if args.query_mixup_alpha > 0:
+        if not 0.0 < args.query_mixup_p <= 1.0:
+            raise SystemExit(f"--query-mixup-p must be in (0, 1], got {args.query_mixup_p}")
+        xc = getattr(args, "xview_cfg", None)
+        bad = [n_ for n_, on in (("no --xv-lq anchor/compartment/free row", xc is None or xc.lq not in
+                                  ("anchor", "compartment", "free")),
+                                 ("--xv-lq-join other than add", xc is not None and xc.lq_join != "add"),
+                                 ("--xv-lq2", xc is not None and bool(xc.lq2)), ("--window-mil", bool(args.window_mil)),
+                                 ("--series-moments", bool(args.series_moments)), ("--label-q", args.label_q > 0),
+                                 ("--dpt", bool(args.dpt)), ("--text-emb", args.text_emb is not None),
+                                 ("--rank-lambda", args.rank_lambda > 0), ("--ordinal", bool(args.ordinal)),
+                                 ("--series-set all", args.series_set == "all")) if on]
+        if bad:
+            raise SystemExit(f"--query-mixup-alpha is wired for the cls readout + one additive query row only: {bad}")
+
+
+def objective_variant(args) -> dict:
+    """scores_folds.json `variant` keys for the classification-SOTA flags; {} at the defaults (merges unchanged)."""
+    on = (args.loss != "bce" or args.elr_lambda > 0 or args.sam_rho > 0 or args.query_mixup_alpha > 0
+          or args.init_from is not None)
+    if not on:
+        return {}
+    d = {"loss": args.loss, "lr_encoder": float(args.lr_encoder), "lr_new": float(args.lr_new),
+         "factor_lora_lr": float(args.factor_lora_lr), "epochs": int(args.epochs)}
+    if args.loss == "aucm":
+        d.update(aucm_margin=float(args.aucm_margin), aucm_bce_mix=float(args.aucm_bce_mix),
+                 aucm_ab_lr=float(args.aucm_ab_lr), aucm_alpha_lr=float(args.aucm_alpha_lr))
+    elif args.loss == "gce":
+        d.update(gce_q=float(args.gce_q), gce_bce_mix=float(args.gce_bce_mix))
+    elif args.loss == "asl":
+        d.update(asl_gneg=float(args.asl_gneg), asl_gpos=float(args.asl_gpos), asl_clip=float(args.asl_clip))
+    if args.elr_lambda > 0:
+        d.update(elr_lambda=float(args.elr_lambda), elr_beta=float(args.elr_beta))
+    if args.sam_rho > 0:
+        d.update(sam_rho=float(args.sam_rho))
+    if args.query_mixup_alpha > 0:
+        d.update(query_mixup_alpha=float(args.query_mixup_alpha), query_mixup_p=float(args.query_mixup_p))
+    return {"objective": d}
 
 
 def gate_report(model) -> dict[str, float]:
@@ -368,8 +450,8 @@ def mirror_imgs(imgs: torch.Tensor) -> torch.Tensor:
     """Every study of a (B, S, K, 3, H, W) bag mirrored to the opposite knee (new tensor; labels untouched).
 
     The anatomical mirror of the 0.949 public notebook (discussion 746792, `_mirror_tri`): coronal/axial flip the
-    width, sagittal reverses the slice ordering (triplet order AND the 3 channels). Pixels only -- refused for the
-    geometry (xview) arms, whose per-token coordinates would no longer match."""
+    width, sagittal reverses the slice ordering (triplet order AND the 3 channels). Pixels only: the query (xview)
+    arms pair it with `xview.mirror_token_geometry` so the per-token coordinates follow."""
     imgs = imgs.clone()
     if _MIRROR_FLIPW:
         f = list(_MIRROR_FLIPW)
@@ -380,7 +462,7 @@ def mirror_imgs(imgs: torch.Tensor) -> torch.Tensor:
     return imgs
 
 
-def mirror_bag(imgs, y, w, p_mirror: float, rng, swap: bool = True):
+def mirror_bag(imgs, y, w, p_mirror: float, rng, swap: bool = True, return_sel: bool = False):
     """Mirror a random subset of the batch to the opposite knee, swapping the side labels.
 
     The cache normalises every study onto a left-knee convention, which means medial is
@@ -400,13 +482,23 @@ def mirror_bag(imgs, y, w, p_mirror: float, rng, swap: bool = True):
     ``swap=False`` (`uakari`, 2026-10-10): keep EVERY label. A mirrored left knee is a real right knee whose medial
     meniscus is still medial, so the swap above ties the label to the image side and leaves the positional shortcut
     intact; the 0.949 notebook's mirror swaps nothing.
+
+    ``return_sel`` (xview query arms): also return the (B,) numpy bool of mirrored studies, for the geometry. Same RNG
+    draws either way.
     """
     if p_mirror <= 0:
-        return imgs, y, w
+        return (imgs, y, w, np.zeros(imgs.shape[0], bool)) if return_sel else (imgs, y, w)
     n = imgs.shape[0]
     sel = torch.from_numpy(rng.random(n) < p_mirror).to(imgs.device)
     if not bool(sel.any()):
-        return imgs, y, w
+        return (imgs, y, w, sel.cpu().numpy()) if return_sel else (imgs, y, w)
+    if return_sel:
+        return (*mirror_bag_apply(imgs, y, w, sel, swap), sel.cpu().numpy())
+    return mirror_bag_apply(imgs, y, w, sel, swap)
+
+
+def mirror_bag_apply(imgs, y, w, sel: torch.Tensor, swap: bool):
+    """The pixel / label half of `mirror_bag` for a non-empty (B,) bool selection."""
     imgs = imgs.clone()
     idx = sel.nonzero(as_tuple=True)[0]
     if _MIRROR_FLIPW:
@@ -487,12 +579,13 @@ def predict(model, C, ND, META, M, idx, dev, batch, k_eval, xaux=None, mirror_tt
     model.eval()
     out = []
     geo_on = xaux is not None and xaux.cfg.in_model
-    if mirror_tta and xaux is not None:
-        raise SystemExit("mirror TTA moves pixels only; refused for xview arms (token geometry would not follow)")
+    if mirror_tta and xaux is not None and not (geo_on and xaux.cfg.lq):
+        raise SystemExit("mirror TTA: geometry mirroring is wired for the query rows only; refused for this xview arm")
     def _one(sel):
         Cb, NDb, selb, Mb, METAb, TGb, colsb = batch_arrays(C, ND, META, M, sel, train=False)
         cen = np.full((len(sel), Mb.shape[1], k_eval), -1, np.int64) if geo_on else None
-        imgs = mono_slice(torch.from_numpy(load_triplets(Cb, NDb, selb, k_eval, False, _RNG, centres_out=cen)).to(dev))
+        imgs = mono_slice(torch.from_numpy(load_triplets(Cb, NDb, selb, k_eval, False, _RNG, centres_out=cen,
+                                                         width=getattr(model, "in_slices", 3))).to(dev))
         m = torch.from_numpy(Mb).to(dev).bool()
         mt = torch.from_numpy(METAb).to(dev)
         kw = tag_kwargs(TGb, dev)
@@ -505,8 +598,14 @@ def predict(model, C, ND, META, M, idx, dev, batch, k_eval, xaux=None, mirror_tt
                 z = model(imgs, m, mt, **kw)
             p = torch.sigmoid(z.float())
             if mirror_tta:
-                # Equal mean of the plain and the anatomically mirrored view, labels unswapped (746792).
-                p = 0.5 * (p + torch.sigmoid(model(mirror_imgs(imgs), m, mt, **kw).float()))
+                # Equal mean of the plain and the anatomically mirrored view, labels unswapped (746792). Query arms:
+                # the mirrored view's tokens get the mirrored geometry (same permutation as the pixels; U negated
+                # unless --mirror-geom reorder, see `xview.mirror_token_geometry`).
+                kwm = dict(kw)
+                if geo_on:
+                    kwm["xgeo"] = xaux.prepare(sel, cen, None, Mb > 0.5, k_eval, train=False,
+                                               mirror=np.ones(len(sel), bool))["model"]
+                p = 0.5 * (p + torch.sigmoid(model(mirror_imgs(imgs), m, mt, **kwm).float()))
         return p.cpu().numpy()
 
     def _split_on_oom(sel):
@@ -529,6 +628,12 @@ def predict(model, C, ND, META, M, idx, dev, batch, k_eval, xaux=None, mirror_tt
     p = np.concatenate(out) if out else np.zeros((0, len(TARGETS)), np.float32)
     n_bad = int((~np.isfinite(p)).sum())
     return (np.nan_to_num(p, nan=0.5) if n_bad else p), n_bad
+
+
+def _final_ks(args) -> list[int]:
+    """k_eval values the finished fold's best.pt is re-scored at (--final-k-eval), minus 0 and the selection k."""
+    ks = [int(x) for x in str(args.final_k_eval).split(",") if x.strip()]
+    return [k for k in ks if k > 0 and k != args.k_eval]
 
 
 def save_fold_artifacts(args, fold, uids, va, state, pv, yv, best, best_ep):
@@ -568,6 +673,13 @@ def save_fold_artifacts(args, fold, uids, va, state, pv, yv, best, best_ep):
                    if args.factor_lora_r > 0 else {}),
                 # encoder input resize (key absent at the default 0, so a default best.pt is unchanged)
                 **({"encoder_img": int(args.encoder_img)} if args.encoder_img else {}),
+                # ViT-Adapter (key absent when off, so a default best.pt is unchanged); build_member rebuilds from it
+                **({"vit_adapter": dict(args.vit_adapter_built)} if getattr(args, "vit_adapter_built", None) else {}),
+                # learned slice combiner: architecture AND data width (windows of N slices); absent when off
+                **({"slice_stem": int(args.slice_stem)} if getattr(args, "slice_stem", 0) else {}),
+                # mirrored-token geometry convention (key absent at the default `negate`, so a default best.pt is
+                # unchanged); a deploy mirror view must use the same convention the member was trained with
+                **({"mirror_geom": args.mirror_geom} if getattr(args, "mirror_geom", "negate") != "negate" else {}),
                 "holdout": best, "best_epoch": best_ep}, fdir / "best.pt")
     if "xv_lq.anchor_mm" in state:
         # learned anchors of the query arm, readable without loading the model (row anchor / compartment)
@@ -713,7 +825,20 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                        cls_off=bool(args.cls_off), backbone2=args.backbone2,
                        fusion=args.fusion, fusion_aux=args.fusion_aux,
                        fusion_drop=args.fusion_drop, **xview_model_kwargs(args),
-                       **({"series_tags": True} if args.series_set == "all" else {})).to(dev)
+                       **({"series_tags": True} if args.series_set == "all" else {}),
+                       **({"vit_adapter": args.vit_adapter_cfg} if args.vit_adapter_cfg else {}),
+                       **({"slice_stem": int(args.slice_stem)} if args.slice_stem else {})).to(dev)
+    if model.slice_stem is not None:
+        log(f"  SLICE STEM: 1x1x{model.slice_stem.n_slices} learned slice combiner -> 3 channels, identity-triplet "
+            f"init, lr {args.slice_stem_lr:g}, wd 0; windows read {model.in_slices} slices")
+    if model.vit_adapter is not None:
+        from dualstage.vit_adapter import param_count
+        args.vit_adapter_built = dict(model.vit_adapter_cfg)        # normalised (defaults filled) -> best.pt
+        va_ = model.vit_adapter
+        log(f"  VIT-ADAPTER {model.vit_adapter_cfg}: {param_count(va_) / 1e6:.3f}M params (SPM "
+            f"{param_count(va_.spm) / 1e6:.3f}M, {len(va_.injectors)} injectors (gamma=0) "
+            f"{sum(param_count(m) for m in va_.injectors) / 1e6:.3f}M, {len(va_.extractors)} extractors "
+            f"{sum(param_count(m) for m in va_.extractors) / 1e6:.3f}M); lr {args.vit_adapter_lr:g}; always trainable")
     if args.fusion:
         if int(getattr(args, "lora_r", 0) or 0) > 0:
             raise SystemExit("--fusion with LoRA is not wired: adapters would only wrap encoder 1 "
@@ -758,7 +883,8 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         model.set_grad_ckpt(True)
         log("  encoder: activation checkpointing ON (--grad-ckpt)")
     if args.factor_lora_r > 0:
-        if lora_r > 0 or args.unfreeze_last <= 0:
+        # cnn: (CoAtNet, loris) with --unfreeze-last 0 = full fine-tune; adapters then go on every transformer block
+        if lora_r > 0 or (args.unfreeze_last <= 0 and not model._cnn):
             raise SystemExit("--factor-lora-r sits on top of --unfreeze-last (zorse's partial fine-tune), not LoRA")
         # every-series mode (tapeti): tags come per series from the cache; otherwise they are derived from the slot
         slot_names = (None if args.series_set == "all"
@@ -790,7 +916,14 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         # on live taps 9-12 it fell to 0.0021 in three epochs. A decoder that already solves the
         # task cannot be dismissed as "not yet useful".
         st = torch.load(init_from, map_location="cpu", weights_only=False)
-        sd = st["model"] if isinstance(st, dict) and "model" in st else st
+        if isinstance(st, dict) and isinstance(st.get("ema"), dict) and "module" in st["ema"]:
+            # a resume.pt carries both the live and the weight-EMA states: warm-start from the EMA, the weights the
+            # trainer scores and usually selects. (best.pt has no "ema" key: its "model" already IS the selected
+            # state -- the EMA whenever the EMA won that epoch.)
+            sd = st["ema"]["module"]
+            log(f"  INIT-FROM {init_from}: taking the weight-EMA state (ema step {st['ema'].get('step')})")
+        else:
+            sd = st["model"] if isinstance(st, dict) and "model" in st else st
         r = model.load_state_dict(sd, strict=False)
         if r.unexpected_keys:
             raise SystemExit(f"--init-from checkpoint has unexpected keys {r.unexpected_keys[:5]}"
@@ -825,6 +958,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                                  "deep-copy the adapters without their tags")
             model._xv_pre_block = first
         xaux = xview.XviewAux(xcfg, model, XGEO, dev, len(TARGETS), first)
+        xaux.mirror_negate_u = args.mirror_geom == "negate"     # --mirror-geom; train aug AND --eval-mirror TTA
+        if args.mirror_geom != "negate":
+            log(f"  MIRROR GEOMETRY: {args.mirror_geom} (mirrored tokens permuted with the pixels, canonical U kept)")
         n_in = sum(q.numel() for n_, q in model.named_parameters() if n_.startswith("xv_"))
         n_aux = sum(q.numel() for q in xaux.modules.parameters())
         log(f"  XVIEW arm {xcfg.to_dict()}")
@@ -837,7 +973,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         encoder_weight_decay=(args.lora_wd if lora_r > 0 else None),
         **({"flora_lr": args.factor_lora_lr, "flora_lr_ratio": args.factor_lora_lr_ratio}
            if args.factor_lora_r > 0 else {}),
-        **({"lr_xview": xcfg.lr} if xcfg is not None else {}))
+        **({"lr_xview": xcfg.lr} if xcfg is not None else {}),
+        **({"lr_vit_adapter": args.vit_adapter_lr} if model.vit_adapter is not None else {}),
+        **({"lr_slice_stem": args.slice_stem_lr} if model.slice_stem is not None else {}))
     if xaux is not None:
         groups += xaux.param_groups(args.lr_new, dcfg.WEIGHT_DECAY)
     ordinal = None
@@ -850,6 +988,38 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         ordinal.init_from_grades(grade_of(Y if Ytr is None else Ytr)[tr], log)
         groups += [{"params": list(ordinal.parameters()), "lr": args.lr_new,
                     "weight_decay": 0.0}]
+    # classification-SOTA arms (NEXT_STEPS_classification_sota.md): every object below is None at the defaults, so a
+    # flags-off run builds exactly the groups / optimiser / RNG stream it always did.
+    aucm = elr = qmix_rng = sam_params = None
+    if args.loss == "aucm":
+        from dualstage.aucm import AUCMLoss
+        _yt, _on = (Y if Ytr is None else Ytr)[tr].astype(np.float64), (W[tr] > 0)
+        _prev = (_yt * _on).sum(0) / np.maximum(_on.sum(0), 1)
+        aucm = AUCMLoss(_prev, args.aucm_margin).to(dev)
+        groups += [{"params": aucm.ab_params(), "lr": args.aucm_ab_lr, "weight_decay": 0.0, "name": "aucm_ab"}]
+        log(f"  LOSS AUCM (fold {fold}): margin {args.aucm_margin}, bce mix {args.aucm_bce_mix}, a/b AdamW lr "
+            f"{args.aucm_ab_lr:g} (lazy init from the first batch), alpha sign-flipped SGD lr {args.aucm_alpha_lr:g} "
+            f"clamped >= 0; train prevalence " + "  ".join(f"{t}={v:.3f}" for t, v in zip(TARGETS, _prev)))
+    elif args.loss == "gce":
+        log(f"  LOSS GCE: q {args.gce_q}, bce mix {args.gce_bce_mix}")
+    elif args.loss == "asl":
+        log(f"  LOSS ASL: gamma- {args.asl_gneg}, gamma+ {args.asl_gpos}, clip {args.asl_clip}")
+    if args.elr_lambda > 0:
+        from dualstage.robust_losses import ElrTargets
+        elr = ElrTargets(len(uids), len(TARGETS), args.elr_beta)
+        log(f"  ELR: lambda {args.elr_lambda}, beta {args.elr_beta}; per-study EMA target buffer "
+            f"{tuple(elr.t.shape)} indexed by cache row, first visit t = s")
+    if args.query_mixup_alpha > 0:
+        # own generator: the global numpy / torch / _RNG streams are consumed exactly as without mixup
+        qmix_rng = np.random.default_rng(int(args.seed) + 7919 + int(fold))
+        log(f"  QUERY MIXUP: lam ~ Beta({args.query_mixup_alpha}, {args.query_mixup_alpha}) on "
+            f"{args.query_mixup_p:.0%} of batches; base-readout study features + per-finding query outputs mixed, "
+            f"targets and cell weights mixed with the same lam; training only")
+    if args.sam_rho > 0:
+        sam_params = [p for p in model.parameters() if p.requires_grad]
+        log(f"  SAM: rho {args.sam_rho} over {len(sam_params)} trainable tensors "
+            f"({sum(p.numel() for p in sam_params) / 1e6:.2f}M params); two forward/backward passes per step")
+    obj_acc: dict[str, list[float]] = {}           # per-epoch means of the new terms (empty when all flags are off)
     opt = torch.optim.AdamW(groups)
     ema = None
     if args.ema_decay > 0:
@@ -919,6 +1089,21 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             f"{W[tr].mean():.4f} -> {Wfit[tr].mean():.4f} (per-label renormalised), "
             f"spread {Wfit[tr].min():.3f}..{Wfit[tr].max():.3f}")
     yv, ytr = (Y[va] > 0.5).astype(int), (Yfit[tr] > 0.5).astype(int)
+    pos_w_t = None
+    if args.pos_weight:
+        # BCE pos_weight per finding = n_neg / n_pos over THIS fold's training targets (soft targets: positives =
+        # sum of targets, negatives = sum of 1 - target), counted over cells that carry loss weight (Wfit > 0) so
+        # masked cells do not inflate either side. Clipped above at --pos-weight-clip (<= 0: no clip).
+        _yt, _on = Yfit[tr].astype(np.float64), (Wfit[tr] > 0)
+        _npos, _nneg = (_yt * _on).sum(0), ((1.0 - _yt) * _on).sum(0)
+        if (_npos <= 0).any():
+            raise SystemExit(f"--pos-weight: no positive mass for {[TARGETS[j] for j in np.where(_npos <= 0)[0]]}")
+        pw = _nneg / _npos
+        if args.pos_weight_clip > 0:
+            pw = np.minimum(pw, args.pos_weight_clip)
+        pos_w_t = torch.tensor(pw, dtype=torch.float32, device=dev)
+        log(f"  POS-WEIGHT (fold {fold}, clip {args.pos_weight_clip}): "
+            + "  ".join(f"{t}={v:.2f}" for t, v in zip(TARGETS, pw)))
     rbank = None
     if args.rank_lambda > 0:
         from dualstage.ranking import RankingBank
@@ -932,6 +1117,12 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
     mw_windows = [tuple(int(x) for x in w.split("-")) for w in args.swa_windows.split(",")] if args.swa_windows else []
     mw_state = {w: None for w in mw_windows}
     mw_n = {w: 0 for w in mw_windows}
+    # --topk-avg: CPU state dicts of the K best epochs by holdout, [(score, epoch, state)], each the state that was
+    # scored and selected that epoch (EMA when the EMA won). Not carried in resume.pt: after a resume it covers the
+    # post-resume epochs only (the epochs used are recorded in the fold summary).
+    topk: list[tuple[float, int, dict]] = []
+    if args.topk_avg and args.resume:
+        log(f"  --topk-avg with --resume: epochs before a resume are NOT in the top-{args.topk_avg} pool")
     t0 = time.time()
 
     # --resume: pick a fold back up mid-flight. Without this, ANY interruption costs the whole
@@ -962,6 +1153,17 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 raise SystemExit(f"{ckpt} carries no EMA state - it was written by a run without --ema-decay")
             ema.load_state_dict(st["ema"])
             log(f"  resumed weight EMA at step {ema.step}")
+        for _nm, _obj in (("aucm", aucm), ("elr", elr)):
+            if _obj is not None:
+                if st.get(_nm) is None:
+                    raise SystemExit(f"{ckpt} carries no {_nm} state - it was written by a run without that flag")
+                _obj.load_state_dict(st[_nm])
+        if aucm is not None:
+            aucm.to(dev)
+        if qmix_rng is not None:
+            if st.get("qmix_rng") is None:
+                raise SystemExit(f"{ckpt} carries no query-mixup generator state")
+            qmix_rng.bit_generator.state = st["qmix_rng"]
         start_ep, best, best_ep = st["epoch"], st["best"], st["best_ep"]
         best_pv = st["best_pv"]
         np.random.set_state(st["np_state"])
@@ -1061,7 +1263,8 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             jit = (args.slice_jitter if args.slice_aug_from_epoch > 0 and ep + 1 >= args.slice_aug_from_epoch
                    else 1.0)
             imgs = mono_slice(torch.from_numpy(
-                load_triplets(Cb, NDb, selb, args.k_train, True, _RNG, max_jit=jit, centres_out=cen)).to(dev))
+                load_triplets(Cb, NDb, selb, args.k_train, True, _RNG, max_jit=jit, centres_out=cen,
+                              width=model.in_slices)).to(dev))
             sh = imgs.shape
             rng_pre_aug = xview.rng_snapshot(dev) if xaux is not None else None
             imgs = affine_augment(imgs.reshape(-1, *sh[-3:])).reshape(sh)
@@ -1075,7 +1278,12 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             mt = torch.from_numpy(METAb).to(dev)
             y = torch.from_numpy(Yfit[sel]).to(dev)
             w = torch.from_numpy(Wfit[sel]).to(dev)
-            if args.mirror_p > 0:
+            mir = None
+            if args.mirror_p > 0 and xaux is not None:
+                # query arms: the mirrored studies' token geometry is mirrored in `xaux.prepare` (same RNG draws)
+                imgs, y, w, mir = mirror_bag(imgs, y, w, args.mirror_p, _RNG, swap=bool(args.mirror_swap),
+                                             return_sel=True)
+            elif args.mirror_p > 0:
                 imgs, y, w = mirror_bag(imgs, y, w, args.mirror_p, _RNG, swap=bool(args.mirror_swap))
             if args.cutmix_p > 0:
                 imgs, y, w = cutmix_bag(imgs, y, w, m, args.cutmix_p, _RNG)
@@ -1086,72 +1294,109 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 # After slot dropout: the geometry follows the present mask the model actually receives.
                 theta = xview.replay_affine_theta(rng_pre_aug, sh[0] * sh[1] * sh[2], dev, _augmod)
                 prep = xaux.prepare(sel, cen, theta.cpu().double().numpy(), m.cpu().numpy(), args.k_train, train=True,
-                                    **({"cols": colsb} if colsb is not None else {}))
+                                    **({"cols": colsb} if colsb is not None else {}), mirror=mir)
             need_aux = TEXT is not None or model.has_dense_aux or model.fusion_aux > 0
-            with torch.autocast("cuda", enabled=dev.type == "cuda"):
-                if xaux is not None:
-                    z, ax = model(imgs, m, mt, return_aux=True, xgeo=prep["model"],
-                                  return_tokens=xcfg.needs_tokens or xcfg.tamandua_on, **kw)
-                elif need_aux:
-                    z, ax = model(imgs, m, mt, return_aux=True, **kw)
-                else:
-                    z, ax = model(imgs, m, mt, **kw), {}
-                terms: dict[str, tuple[torch.Tensor, float]] = {}
-                if TEXT is not None:
-                    # Cosine against the LANGUAGE-RESIDUALISED report embedding. The raw
-                    # embedding encodes language at 0.964 and images predict language at
-                    # 0.854, so the raw target would let the encoder satisfy this term by
-                    # identifying the acquisition site rather than the finding.
-                    tv = torch.nn.functional.normalize(
-                        model.text_embed(ax["pooled"]).float(), dim=-1)
-                    tgt = torch.from_numpy(TEXT[sel]).to(dev).float()
-                    terms["text"] = ((1.0 - (tv * tgt).sum(-1)).mean(), args.text_lambda)
-                for bi, zb in enumerate(ax.get("branch_logits", ())):
-                    # fusion per-branch loss: each encoder alone, same weighting as the main BCE
-                    terms[f"branch{bi + 1}"] = ((torch.nn.functional.binary_cross_entropy_with_logits(
-                        zb, y, reduction="none") * w).mean(), args.fusion_aux)
-                for nm, lam in (("recon", args.dpt_recon_lambda),
-                                ("consist", args.dpt_consist_lambda),
-                                ("corr", args.dpt_corr_lambda)):
-                    if nm in ax and lam > 0:
-                        terms[nm] = (ax[nm], lam)
-                if ordinal is not None:
-                    g = torch.from_numpy(Gfit[sel]).to(dev)
-                    bce = ordinal.loss(z.float(), g, w)
-                else:
-                    bce = (torch.nn.functional.binary_cross_entropy_with_logits(
-                        z, y, reduction="none") * w).mean()
-                if xaux is not None:
-                    terms.update(xaux.losses(imgs, m, mt, prep, ax, y, w))
-                if args.subset_distill > 0:
-                    # `phascogale` (NEXT_STEPS_subset_latent.md rung 2). ASYMMETRIC: the teacher is the weight-EMA
-                    # copy on the FULL present set, under no_grad; the student is the live model on a random SUBSET.
-                    # A frozen, non-constant target makes collapse a non-stationary point (BYOL §3.2), and the
-                    # full-set path gets no gradient from this term, so it cannot be dragged toward the subset.
-                    # Soft-target BCE on sharpened teacher probabilities is the multi-label analogue of DINO's
-                    # cross-entropy on a sharpened softmax (their Table 14: CE 76.1 vs MSE 62.4).
-                    ms = subset_mask(m, args.subset_keep_p)
-                    with torch.no_grad():
-                        zt = ema.module(imgs, m, mt).float()
-                    zs = model(imgs, ms, mt).float()
-                    tgt = torch.sigmoid(zt / args.subset_tau)
-                    terms["subset"] = (torch.nn.functional.binary_cross_entropy_with_logits(zs, tgt),
-                                       args.subset_distill)
-                if rbank is not None:
-                    gsel = Gfit[sel]
-                    if args.rank_shuffle:
-                        # Permute grades ACROSS STUDIES, independently per label. The marginal grade
-                        # distribution is untouched, so the pair count, the loss scale and the
-                        # gradient path are all preserved -- only the correspondence to the image is
-                        # destroyed. Anything the arm still gains is not ranking information.
-                        gsel = np.stack([_RNG.permutation(gsel[:, j]) for j in range(gsel.shape[1])], 1)
-                    gr = torch.from_numpy(np.ascontiguousarray(gsel)).to(dev)
-                    terms["rank"] = (rbank.loss(z.float(), gr, w), args.rank_lambda)
-                    # push AFTER scoring so the live batch is never ranked against itself
-                    rbank.push(z.float(), gr, w)
-                loss = bce
-                for tv_, lam in terms.values():
-                    loss = loss + lam * tv_
+            qmix_on = False
+            if qmix_rng is not None and qmix_rng.random() < args.query_mixup_p:
+                # `aardvark`: manifold mixup at the readout (model side: `StudyNetV2.set_query_mixup`). Drawn from
+                # its own generator; targets and cell weights mixed with the same lam (as `mixup_bag` mixes them).
+                lam_q = float(qmix_rng.beta(args.query_mixup_alpha, args.query_mixup_alpha))
+                perm_q = torch.from_numpy(qmix_rng.permutation(len(sel))).to(dev)
+                y = lam_q * y + (1.0 - lam_q) * y[perm_q]
+                w = lam_q * w + (1.0 - lam_q) * w[perm_q]
+                model.set_query_mixup((perm_q, lam_q))
+                qmix_on = True
+                obj_acc.setdefault("qmix_lam", []).append(lam_q)
+            if qmix_rng is not None:
+                obj_acc.setdefault("qmix_frac_batches", []).append(float(qmix_on))
+
+            def _fwd(elr_t=None):
+                # one forward + loss on this batch (a function so SAM can run it a second time at perturbed weights)
+                with torch.autocast("cuda", enabled=dev.type == "cuda"):
+                    if xaux is not None:
+                        z, ax = model(imgs, m, mt, return_aux=True, xgeo=prep["model"],
+                                      return_tokens=xcfg.needs_tokens or xcfg.tamandua_on, **kw)
+                    elif need_aux:
+                        z, ax = model(imgs, m, mt, return_aux=True, **kw)
+                    else:
+                        z, ax = model(imgs, m, mt, **kw), {}
+                    terms: dict[str, tuple[torch.Tensor, float]] = {}
+                    if TEXT is not None:
+                        # Cosine against the LANGUAGE-RESIDUALISED report embedding. The raw
+                        # embedding encodes language at 0.964 and images predict language at
+                        # 0.854, so the raw target would let the encoder satisfy this term by
+                        # identifying the acquisition site rather than the finding.
+                        tv = torch.nn.functional.normalize(
+                            model.text_embed(ax["pooled"]).float(), dim=-1)
+                        tgt = torch.from_numpy(TEXT[sel]).to(dev).float()
+                        terms["text"] = ((1.0 - (tv * tgt).sum(-1)).mean(), args.text_lambda)
+                    for bi, zb in enumerate(ax.get("branch_logits", ())):
+                        # fusion per-branch loss: each encoder alone, same weighting as the main BCE
+                        terms[f"branch{bi + 1}"] = ((torch.nn.functional.binary_cross_entropy_with_logits(
+                            zb, y, reduction="none") * w).mean(), args.fusion_aux)
+                    for nm, lam in (("recon", args.dpt_recon_lambda),
+                                    ("consist", args.dpt_consist_lambda),
+                                    ("corr", args.dpt_corr_lambda)):
+                        if nm in ax and lam > 0:
+                            terms[nm] = (ax[nm], lam)
+                    if ordinal is not None:
+                        g = torch.from_numpy(Gfit[sel]).to(dev)
+                        bce = ordinal.loss(z.float(), g, w)
+                    else:
+                        bce = (torch.nn.functional.binary_cross_entropy_with_logits(
+                            z, y, reduction="none", **({"pos_weight": pos_w_t} if pos_w_t is not None else {})) * w).mean()
+                    if xaux is not None:
+                        terms.update(xaux.losses(imgs, m, mt, prep, ax, y, w))
+                    if args.subset_distill > 0:
+                        # `phascogale` (NEXT_STEPS_subset_latent.md rung 2). ASYMMETRIC: the teacher is the weight-EMA
+                        # copy on the FULL present set, under no_grad; the student is the live model on a random SUBSET.
+                        # A frozen, non-constant target makes collapse a non-stationary point (BYOL §3.2), and the
+                        # full-set path gets no gradient from this term, so it cannot be dragged toward the subset.
+                        # Soft-target BCE on sharpened teacher probabilities is the multi-label analogue of DINO's
+                        # cross-entropy on a sharpened softmax (their Table 14: CE 76.1 vs MSE 62.4).
+                        ms = subset_mask(m, args.subset_keep_p)
+                        with torch.no_grad():
+                            zt = ema.module(imgs, m, mt).float()
+                        zs = model(imgs, ms, mt).float()
+                        tgt = torch.sigmoid(zt / args.subset_tau)
+                        terms["subset"] = (torch.nn.functional.binary_cross_entropy_with_logits(zs, tgt),
+                                           args.subset_distill)
+                    if rbank is not None:
+                        gsel = Gfit[sel]
+                        if args.rank_shuffle:
+                            # Permute grades ACROSS STUDIES, independently per label. The marginal grade
+                            # distribution is untouched, so the pair count, the loss scale and the
+                            # gradient path are all preserved -- only the correspondence to the image is
+                            # destroyed. Anything the arm still gains is not ranking information.
+                            gsel = np.stack([_RNG.permutation(gsel[:, j]) for j in range(gsel.shape[1])], 1)
+                        gr = torch.from_numpy(np.ascontiguousarray(gsel)).to(dev)
+                        terms["rank"] = (rbank.loss(z.float(), gr, w), args.rank_lambda)
+                        # push AFTER scoring so the live batch is never ranked against itself
+                        rbank.push(z.float(), gr, w)
+                    if elr is not None:
+                        # ELR (Liu et al. 2020, binary form): target = EMA of this study's own detached predictions; the
+                        # SAM second pass reuses the first pass's target (`elr_t`), so the buffer moves once per step.
+                        t_use = elr.blended(sel, torch.sigmoid(z.float())) if elr_t is None else elr_t
+                        terms["elr"] = (elr_term(z, t_use, w), args.elr_lambda)
+                    main = None
+                    if args.loss != "bce":
+                        # the MAIN head term only; auxiliary terms (branch / subset / xview / rank) keep their BCE
+                        if args.loss == "aucm":
+                            nb_, mix_ = aucm(z, y, w), args.aucm_bce_mix
+                        elif args.loss == "gce":
+                            nb_, mix_ = gce_loss(z, y, w, args.gce_q), args.gce_bce_mix
+                        else:
+                            nb_, mix_ = asl_loss(z, y, w, args.asl_gneg, args.asl_gpos, args.asl_clip), 0.0
+                        main = nb_ if mix_ <= 0 else (1.0 - mix_) * nb_ + mix_ * bce
+                    loss = bce if main is None else main
+                    for tv_, lam in terms.values():
+                        loss = loss + lam * tv_
+                return {"terms": terms, "bce": bce, "loss": loss,
+                        "main": main if args.loss != "bce" else None,
+                        "elr_t": t_use if elr is not None else None}
+
+            out_ = _fwd()
+            terms, bce, loss = out_["terms"], out_["bce"], out_["loss"]
             # Audited TWICE on the first epoch. At step 0 a term that depends on accumulated
             # state reads exactly 0 and the audit says nothing about it -- the ranking bank is
             # empty until the first push, so its scale is only visible once it has filled.
@@ -1165,8 +1410,38 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                     f"{lam * float(tv_.detach()) / max(b0v, 1e-9):.1%} of bce)"
                     for nm, (tv_, lam) in terms.items())
                 log(f"  loss scales @step{nstep}: bce {b0v:.4f}  {parts}")
+            if out_["main"] is not None and ep == 0 and nstep in (0, 50):
+                log(f"  loss scales @step{nstep}: main {args.loss} {float(out_['main'].detach()):.4f}  "
+                    f"(reference weighted bce {float(bce.detach()):.4f}, not in the loss unless mixed)")
             opt.zero_grad(set_to_none=True)
+            if aucm is not None:
+                aucm.alpha.grad = None                     # alpha is outside the optimiser: zero its grad by hand
             scaler.scale(loss).backward()
+            if sam_params is not None:
+                _pert = sam_perturb(sam_params, args.sam_rho, scaler.get_scale() if scaler.is_enabled() else 1.0)
+                if _pert is not None:
+                    opt.zero_grad(set_to_none=True)
+                    if aucm is not None:
+                        aucm.alpha.grad = None
+                    out2_ = _fwd(elr_t=out_["elr_t"])
+                    scaler.scale(out2_["loss"]).backward()
+                    sam_restore(sam_params, _pert[0])
+                    obj_acc.setdefault("sam_grad_norm", []).append(_pert[1])
+                    obj_acc.setdefault("sam_loss_perturbed", []).append(float(out2_["loss"].detach()))
+                    obj_acc.setdefault("sam_two_pass_frac", []).append(1.0)
+                else:
+                    obj_acc.setdefault("sam_two_pass_frac", []).append(0.0)
+            if qmix_on:
+                model.set_query_mixup(None)
+            if elr is not None and bool(torch.isfinite(out_["elr_t"]).all()):
+                elr.commit(sel, out_["elr_t"])
+            if out_["main"] is not None:
+                obj_acc.setdefault(f"loss_main_{args.loss}", []).append(float(out_["main"].detach()))
+                obj_acc.setdefault("loss_bce_reference", []).append(float(bce.detach()))
+            if elr is not None:
+                obj_acc.setdefault("elr_raw", []).append(float(terms["elr"][0].detach()))
+                obj_acc.setdefault("elr_frac_bce", []).append(
+                    args.elr_lambda * float(terms["elr"][0].detach()) / max(float(bce.detach()), 1e-9))
             scaler.unscale_(opt)
             if xaux is not None:
                 # pre-clip, post-unscale gradient norms: shared blocks 6-11, in-model xview modules, aux modules
@@ -1179,7 +1454,10 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
             if not torch.isfinite(gn) or (xaux is not None and not np.isfinite(g_aux)):
                 skipped += 1
                 opt.zero_grad(set_to_none=True); scaler.update(); sched.step(); continue
+            _gscale = scaler.get_scale() if (aucm is not None and scaler.is_enabled()) else 1.0
             scaler.step(opt); scaler.update(); sched.step()
+            if aucm is not None:
+                aucm.ascend_alpha(args.aucm_alpha_lr, _gscale)
             if ema is not None:
                 ema.update(model)
             tot += float(loss.item()); nstep += 1
@@ -1241,12 +1519,36 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 for gi, gn in enumerate(("fs_fluid", "t1", "nonfs_fluid")):
                     row[f"flora_B_contrast_{gn}"] = float(torch.stack([m.flora_Bc[gi].pow(2).mean() for m in mods]).mean().sqrt())
                 row["flora_A_rms"] = float(torch.stack([m.flora_A.pow(2).mean() for m in mods]).mean().sqrt())
+        if model.slice_stem is not None:
+            # nn-forensics: movement from the identity-triplet init (EMA weights are what gets scored when EMA is on)
+            for tag_, mod_ in (("live", model), ("ema", ema.module if ema is not None else None)):
+                if mod_ is None:
+                    continue
+                st_ = mod_.slice_stem
+                w_ = st_.weight.detach().float().cpu()
+                w0_ = SliceCombiner(st_.n_slices).weight.detach().float()     # identity-triplet init
+                row[f"slice_stem_{tag_}_w"] = [[round(float(v), 5) for v in r_] for r_ in w_.tolist()]
+                row[f"slice_stem_{tag_}_b"] = [round(float(v), 5) for v in st_.bias.detach().float().cpu().tolist()]
+                row[f"slice_stem_{tag_}_dW_rel"] = float((w_ - w0_).norm() / w0_.norm())
+        if model.vit_adapter is not None:
+            # injector scale: gamma RMS per interaction and ||gamma*inj|| / ||patch|| of the last training batch
+            row.update(model.vit_adapter.diagnostics())
         if xaux is not None:
             # frozen hard cohort per epoch + the xview diagnostics (aux loss scales vs BCE, grad norm into
             # blocks 6-11, neighbour attention mass, residual scale, anchor coverage, geometry ms)
             row["hard"] = macro_auc(yv[xv_is_hard], pv[xv_is_hard]) if xv_is_hard.any() else None
             row["typical"] = macro_auc(yv[~xv_is_hard], pv[~xv_is_hard])
             row.update(xaux.epoch_report())
+        if obj_acc or aucm is not None or elr is not None:
+            row.update({f"obj_{k_}": float(np.mean(v_)) for k_, v_ in obj_acc.items() if v_})
+            obj_acc = {}
+            if aucm is not None:
+                row.update(aucm.report())
+            if elr is not None:
+                row["elr_buffer_coverage"] = elr.coverage()
+            log("  objective terms epoch " + str(ep + 1) + ": " + "  ".join(
+                f"{k_}={v_:.4g}" for k_, v_ in row.items()
+                if k_.startswith(("obj_", "aucm_", "elr_")) and isinstance(v_, float)))
         with (args.out / f"fold{fold}_curve.jsonl").open("a") as fh:
             fh.write(json.dumps(row) + "\n")
         if xaux is not None:
@@ -1257,7 +1559,9 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                 log(f"  REPORT FAILED fold {fold} epoch {ep + 1}: {type(exc).__name__}: {exc}")
         log(f"  fold {fold} epoch {ep + 1}/{args.epochs}  loss {row['loss']:.4f}  "
             f"holdout {d:.4f}  train {t_auc:.4f}"
-            + (f"  SKIPPED {skipped}" if skipped else ""))
+            + (f"  SKIPPED {skipped}" if skipped else "")
+            + (f"  stem dW_rel {row['slice_stem_live_dW_rel']:.4f} w {row['slice_stem_live_w']}"
+               if model.slice_stem is not None else ""))
 
         if args.full_data or args.swa_only:
             if args.swa_start <= ep + 1 <= args.swa_end:
@@ -1297,6 +1601,11 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                                                                              alpha=1.0 / mw_n[w])
                         else:
                             mw_state[w][k] = v.detach().cpu().clone()
+        if args.topk_avg > 0 and not args.full_data and (len(topk) < args.topk_avg or d > topk[-1][0]):
+            src_k = ema.module if ema_sel else model
+            topk.append((float(d), ep + 1, {k: v.detach().cpu().clone() for k, v in src_k.state_dict().items()}))
+            topk.sort(key=lambda r: -r[0])
+            del topk[args.topk_avg:]
         if (args.swa_only or not args.full_data) and d > best:
             best, best_ep, best_pv = d, ep + 1, pv.copy()
             src = ema.module if ema_sel else model
@@ -1322,7 +1631,11 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
                         "swa_state": swa_state if args.full_data else None,
                         "swa_n": swa_n, "swa_last": swa_last,
                         **({"ema": ema.state_dict()} if ema is not None else {}),
-                        **({"xview_aux": xaux.state_dict()} if xaux is not None else {})}, tmp)
+                        **({"xview_aux": xaux.state_dict()} if xaux is not None else {}),
+                        # classification-SOTA arms (keys absent when off, so a default resume.pt is unchanged)
+                        **({"aucm": aucm.state_dict()} if aucm is not None else {}),
+                        **({"elr": elr.state_dict()} if elr is not None else {}),
+                        **({"qmix_rng": qmix_rng.bit_generator.state} if qmix_rng is not None else {})}, tmp)
             tmp.replace(ckpt)          # atomic: a kill mid-write cannot corrupt the checkpoint
 
         if args.full_data:
@@ -1406,11 +1719,84 @@ def run_fold(fold, args, uids, C, ND, META, M, Y, W, folds, dev, TEXT=None, Ytr=
         best_state = torch.load(args.out / f"fold{fold}" / "best.pt",
                                 map_location="cpu", weights_only=False)["model"]
     df = save_fold_artifacts(args, fold, uids, va, best_state, best_pv, yv, best, best_ep)
+    final_k = {}
+    for kf in _final_ks(args):
+        # User rule 2026-10-11: more eval windows read better (gelada fold 0: k6 0.8796 -> k16 0.8826 -> k22 0.8828),
+        # so the val-optimal checkpoint is re-scored at each k_eval in --final-k-eval and those reads are reported
+        # alongside. Selection stays at --k-eval (per-epoch validation cost unchanged). Studies per forward are scaled
+        # down so each pass holds about as many triplets as the per-epoch eval. A failure here is logged and the run's
+        # artifacts (already written above) stand: this is a measurement of a finished fold, never a reason to lose it.
+        if best_state is None:
+            break
+        try:
+            model.load_state_dict(best_state)
+            fb = max(1, (args.eval_batch or args.batch) * args.k_eval // kf)
+            pk, _ = predict(model, C, ND, META, M, va, dev, fb, kf, xaux=xaux)
+            dk = macro_auc(yv, pk)
+            dfk = df.copy()
+            for j, tgt in enumerate(TARGETS):
+                dfk[f"pred__{tgt}"] = pk[:, j]
+            dfk.to_csv(args.out / f"fold{fold}" / f"preds_val_k{kf}.csv", index=False)
+            final_k[f"best_holdout_k{kf}"] = float(dk)
+            log(f"  fold {fold}: val-optimal best.pt @ k_eval {kf}: {dk:.4f}  (selected at k_eval {args.k_eval}: "
+                f"{best:.4f}, delta {dk - best:+.4f})")
+        except Exception as exc:
+            log(f"  FINAL-K re-score FAILED fold {fold} (k_eval {kf}): "
+                f"{'GPU memory' if isinstance(exc, torch.cuda.OutOfMemoryError) else type(exc).__name__} -- "
+                f"best.pt / preds_val.csv are unaffected; re-score with --eval-ckpt")
+            torch.cuda.empty_cache()
+    topk_res = {}
+    if topk:
+        # --topk-avg: uniform weight average of the K best epochs' (scored) states. A measurement next to the
+        # val-optimal checkpoint: best.pt / preds_val.csv stay the single best epoch.
+        ref = model.state_dict()
+        avg = {}
+        for k_, v_ in ref.items():
+            if v_.is_floating_point():
+                avg[k_] = (sum(st[k_].double() for _, _, st in topk) / len(topk)).to(v_.dtype)
+            else:
+                avg[k_] = topk[0][2][k_]          # integer buffers: the best epoch's
+        model.load_state_dict(avg)
+        del avg
+        eps_k = [e for _, e, _ in topk]
+        pk, nb_k = predict(model, C, ND, META, M, va, dev, args.eval_batch or args.batch, args.k_eval, xaux=xaux)
+        dk = macro_auc(yv, pk)
+        dfk = df.copy()
+        for j, tgt in enumerate(TARGETS):
+            dfk[f"pred__{tgt}"] = pk[:, j]
+        dfk.to_csv(args.out / f"fold{fold}" / "preds_val_topk.csv", index=False)
+        topk_res = {"best_holdout_topk": float(dk), "topk_epochs": eps_k,
+                    "topk_scores": [float(sc) for sc, _, _ in topk], "topk_nonfinite": int(nb_k)}
+        _ck = ""
+        if xaux is not None and xv_is_hard.any():
+            topk_res["topk_hard"] = float(macro_auc(yv[xv_is_hard], pk[xv_is_hard]))
+            topk_res["topk_typical"] = float(macro_auc(yv[~xv_is_hard], pk[~xv_is_hard]))
+            _ck = f"  hard {topk_res['topk_hard']:.4f} typical {topk_res['topk_typical']:.4f}"
+        log(f"  fold {fold}: TOP-{len(topk)} AVERAGE (epochs {eps_k}) @ k_eval {args.k_eval}: {dk:.4f}  "
+            f"vs val-optimal {best:.4f} @ep{best_ep}  delta {dk - best:+.4f}{_ck}")
+        for kf in _final_ks(args):
+            # same failure policy as the val-optimal final-k reads above
+            try:
+                fb = max(1, (args.eval_batch or args.batch) * args.k_eval // kf)
+                pkk, _ = predict(model, C, ND, META, M, va, dev, fb, kf, xaux=xaux)
+                dkk = macro_auc(yv, pkk)
+                dfk = df.copy()
+                for j, tgt in enumerate(TARGETS):
+                    dfk[f"pred__{tgt}"] = pkk[:, j]
+                dfk.to_csv(args.out / f"fold{fold}" / f"preds_val_topk_k{kf}.csv", index=False)
+                topk_res[f"best_holdout_topk_k{kf}"] = float(dkk)
+                log(f"  fold {fold}: TOP-{len(topk)} AVERAGE @ k_eval {kf}: {dkk:.4f}  (val-optimal @ k{kf}: "
+                    f"{final_k.get(f'best_holdout_k{kf}', float('nan')):.4f})")
+            except Exception as exc:
+                log(f"  TOPK FINAL-K re-score FAILED fold {fold} (k_eval {kf}): "
+                    f"{'GPU memory' if isinstance(exc, torch.cuda.OutOfMemoryError) else type(exc).__name__}: {exc}")
+                torch.cuda.empty_cache()
+        topk.clear()
     log(f"  fold {fold}: BEST {best:.4f} @ep{best_ep}  ({time.time() - t0:.0f}s)")
     del model, opt, sched, scaler, best_state
     import gc; gc.collect(); torch.cuda.empty_cache()
     return {"fold": fold, "best_holdout": best, "best_epoch": best_ep,
-            "n_holdout": int(len(va))}, df
+            "n_holdout": int(len(va)), **final_k, **topk_res}, df
 
 
 def main() -> None:
@@ -1434,6 +1820,10 @@ def main() -> None:
     ap.add_argument("--meta", type=int, default=1)
     ap.add_argument("--k-train", type=int, default=4)
     ap.add_argument("--k-eval", type=int, default=6)
+    ap.add_argument("--final-k-eval", default="16,22",
+                    help="comma list: after training, re-score the val-optimal best.pt at each k_eval and write "
+                         "fold{k}/preds_val_k{K}.csv (user rule 2026-10-11: k16 and k22 are reported reads). "
+                         "Selection stays at --k-eval; '' or 0 disables; values == --k-eval are skipped")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--folds", default="0,1,2,3,4")
     ap.add_argument("--patience", type=int, default=10)
@@ -1560,6 +1950,20 @@ def main() -> None:
     ap.add_argument("--eval-mirror", type=int, default=0, choices=[0, 1],
                     help="--eval-ckpt only: average the plain and the anatomically mirrored view (no label swap); "
                          "pixel-only, refused for xview arms")
+    ap.add_argument("--mirror-geom", default="negate", choices=["negate", "reorder"],
+                    help="xview query arms, with --mirror-p / --eval-mirror: token geometry of a mirrored study. "
+                         "negate = permute with the pixels AND negate canonical U (the original anchored mirror: "
+                         "mirrored medial anatomy sits on the lateral anchors); reorder = permute only, every token "
+                         "keeps the canonical position of the anatomy it shows (xview.mirror_token_geometry)")
+    ap.add_argument("--pos-weight", type=int, default=0, choices=[0, 1],
+                    help="1 = main-loss BCE pos_weight per finding = n_neg / n_pos of the TRAINING fold's targets "
+                         "(soft: positives = sum of targets), multiplied with the per-cell weights")
+    ap.add_argument("--pos-weight-clip", type=float, default=10.0,
+                    help="with --pos-weight 1: upper clip of the per-finding pos_weight (<= 0: no clip)")
+    ap.add_argument("--topk-avg", type=int, default=0,
+                    help="K > 0: after training, average the weights of the K best epochs by holdout (the scored "
+                         "state, EMA when selected), score it at --k-eval and each --final-k-eval k, write "
+                         "fold{k}/preds_val_topk[_k{K}].csv. best.pt / preds_val.csv stay the val-optimal epoch")
     ap.add_argument("--factor-lora-r", type=int, default=0,
                     help="grouped series adapters (NEXT_STEPS_series_adapters.md, zebu): rank of the per-(plane, "
                          "contrast) low-rank updates on the last --unfreeze-last blocks; 0 = off")
@@ -1567,6 +1971,21 @@ def main() -> None:
     ap.add_argument("--factor-lora-lr", type=float, default=1e-4, help="lr of the shared A")
     ap.add_argument("--factor-lora-lr-ratio", type=float, default=16.0, help="B lr = A lr x this (LoRA+)")
     ap.add_argument("--factor-lora-targets", default="qkv,proj,fc1,fc2")
+    ap.add_argument("--vit-adapter", type=int, default=0, choices=(0, 1),
+                    help="ViT-Adapter (src/dualstage/vit_adapter.py): conv spatial prior + injector/extractor "
+                         "interactions in the ViT block loop, zero-init injectors (step 0 == plain encoder); "
+                         "always trainable, outside --unfreeze-last. 0 = off (default, byte-identical)")
+    ap.add_argument("--vit-adapter-lr", type=float, default=1e-4, help="lr of every ViT-Adapter parameter")
+    ap.add_argument("--vit-adapter-blocks", default="0,3,6,9",
+                    help="block indices an injector runs BEFORE; an extractor runs at the end of every group but "
+                         "the last")
+    ap.add_argument("--vit-adapter-dim", type=int, default=256, help="adapter width (8 heads, 3x3 neighbourhood)")
+    ap.add_argument("--slice-stem", type=int, default=0,
+                    help="learned slice combiner (NEXT_STEPS_beyond_0950.md 7.1): each window reads N (odd, e.g. 5/7) "
+                         "neighbouring slices from the same cache and a 1x1xN linear mix folds them into the 3 encoder "
+                         "channels, initialised to the current triplet exactly (step 0 == flag off). 0 = off (default)")
+    ap.add_argument("--slice-stem-lr", type=float, default=3e-5,
+                    help="lr of the slice combiner (own group, weight decay 0)")
     ap.add_argument("--mono-slice", action="store_true",
                     help="feed the centre slice in all 3 channels instead of the (k-1, k, k+1) triplet (train AND eval)")
     ap.add_argument("--paper-aug", action="store_true",
@@ -1736,6 +2155,28 @@ def main() -> None:
                          "May contain '{fold}', which is substituted per fold -- REQUIRED for "
                          "multi-fold runs, since one checkpoint cannot seed every fold without "
                          "leaking that fold's validation studies into the initial weights.")
+    # ---------------------------------------------------------------- classification-SOTA arms (all default OFF)
+    # NEXT_STEPS_classification_sota.md items 2-5. Training-only: best.pt keys and the deploy path are unchanged.
+    ap.add_argument("--loss", default="bce", choices=["bce", "aucm", "gce", "asl"],
+                    help="MAIN head loss (auxiliary terms keep BCE): bce (default, unchanged) | aucm (AUC-margin "
+                         "min-max, paca) | gce (generalised CE, mala) | asl (asymmetric loss, genet)")
+    ap.add_argument("--aucm-margin", type=float, default=1.0)
+    ap.add_argument("--aucm-bce-mix", type=float, default=0.0, help="0 = pure AUCM; 0.5 = 0.5 BCE + 0.5 AUCM")
+    ap.add_argument("--aucm-ab-lr", type=float, default=1e-2, help="AdamW lr of the AUCM a/b scalars (wd 0)")
+    ap.add_argument("--aucm-alpha-lr", type=float, default=0.1,
+                    help="sign-flipped SGD (ascent) lr of alpha, on the per-label gradient")
+    ap.add_argument("--gce-q", type=float, default=0.7)
+    ap.add_argument("--gce-bce-mix", type=float, default=0.0, help="0 = pure GCE; 0.5 = 0.5 BCE + 0.5 GCE")
+    ap.add_argument("--asl-gneg", type=float, default=4.0)
+    ap.add_argument("--asl-gpos", type=float, default=0.0)
+    ap.add_argument("--asl-clip", type=float, default=0.05)
+    ap.add_argument("--elr-lambda", type=float, default=0.0,
+                    help="ELR (wallaroo) weight; 0 = off. Term is NEGATIVE-valued: lambda*mean(log(1-<p,t>))")
+    ap.add_argument("--elr-beta", type=float, default=0.7, help="ELR target EMA momentum (per visit = per epoch)")
+    ap.add_argument("--sam-rho", type=float, default=0.0, help="SAM (nailtail) radius over trainable params; 0 = off")
+    ap.add_argument("--query-mixup-alpha", type=float, default=0.0,
+                    help="manifold mixup on the query readout (aardvark): lam ~ Beta(a, a); 0 = off")
+    ap.add_argument("--query-mixup-p", type=float, default=0.5, help="fraction of batches mixed")
     ap.add_argument("--full-data", action="store_true",
                     help="train ONE model on every labelled study (no holdout). The per-epoch 'holdout' is then IN-SAMPLE (the --folds study set, trained on) and only a monitor; early stopping is off and the checkpoint is the uniform average of the weights of epochs --swa-start..--swa-end, after which training stops. The LR schedule is still built for --epochs, so those epochs sit at the same schedule position as in the 5-fold runs.")
     ap.add_argument("--train-frac", type=float, default=1.0,
@@ -1823,6 +2264,19 @@ def main() -> None:
     args = ap.parse_args()
     # Validated before any data is touched (no RNG involved); None when every --xv-* arm flag is off.
     args.xview_cfg = xview_config(args)
+    args.vit_adapter_cfg = vit_adapter_config(args)
+    if args.mirror_geom != "negate":
+        if args.xview_cfg is None or not args.xview_cfg.lq:
+            raise SystemExit("--mirror-geom reorder only applies to the xview query arms (--xv-lq): no token geometry")
+        if not (args.mirror_p > 0 or args.eval_mirror):
+            raise SystemExit("--mirror-geom reorder needs --mirror-p > 0 or --eval-mirror 1 (nothing is mirrored)")
+    if args.topk_avg < 0:
+        raise SystemExit("--topk-avg must be >= 0")
+    if args.topk_avg and (args.full_data or args.eval_ckpt):
+        raise SystemExit("--topk-avg selects epochs by holdout: not with --full-data or --eval-ckpt")
+    if args.pos_weight and args.ordinal:
+        raise SystemExit("--pos-weight applies to the BCE main loss; --ordinal replaces it")
+    validate_objective_flags(args)
 
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -1855,6 +2309,10 @@ def main() -> None:
     Y, W, label_src = load_targets(pd.read_csv(PROJECT / "data" / "train.csv"), uids)
     log(f"LABEL SET: {label_src}")   # provenance: which table produced these targets
     log(f"  target mean {Y.mean():.4f}  weight mean {W.mean():.4f}")
+    if args.slice_stem and (args.slice_stem < 3 or args.slice_stem % 2 == 0):
+        raise SystemExit(f"--slice-stem must be 0 (off) or an odd integer >= 3, got {args.slice_stem}")
+    if args.slice_stem and args.mono_slice:
+        raise SystemExit("--slice-stem and --mono-slice are exclusive (mono-slice rewrites the 3 triplet channels)")
     if args.mono_slice:
         global MONO_SLICE
         MONO_SLICE = True
@@ -1928,6 +2386,12 @@ def main() -> None:
             XGEO = XviewGeometry.from_series_manifest(args.xv_manifest, uids, SERIES.rows, SERIES.series, M, ND,
                                                       args.seed, log)
         else:
+            # The slot rule (strict vs plane fallback) must be the same on both sides, or a slot's pose describes a
+            # different series than its pixels. Absent key = strict, so every pre-existing pair passes unchanged.
+            _fb = [json.loads((d / "meta.json").read_text()).get("rules", {}).get("plane_fallback")
+                   for d in (args.cache, args.xv_manifest)]
+            if _fb[0] != _fb[1]:
+                raise SystemExit(f"--cache plane_fallback={_fb[0]!r} but --xv-manifest plane_fallback={_fb[1]!r}")
             XGEO = XviewGeometry.from_manifest(args.xv_manifest, uids, M, ND, args.seed, log)
     t0 = time.time()
     summaries, parts = [], []
@@ -1943,6 +2407,18 @@ def main() -> None:
                "per_fold_detail": summaries, "epochs": args.epochs,
                "img": dcfg.IMG, "slices": args.k_train * 3, "seed": args.seed,
                "wall_time_s": round(time.time() - t0),
+               # top level, NOT in `variant`: a measurement setting, so folds trained before it existed still merge
+               "final_k_eval": _final_ks(args),
+               # top level, NOT in `variant` (a measurement of the finished folds, like final_k_eval)
+               **({"topk_avg": int(args.topk_avg),
+                   **({"cv_mean_topk": float(np.mean([s["best_holdout_topk"] for s in summaries]))}
+                      if summaries and all("best_holdout_topk" in s for s in summaries) else {}),
+                   **{f"cv_mean_topk_k{k}": float(np.mean([s[f"best_holdout_topk_k{k}"] for s in summaries]))
+                      for k in _final_ks(args)
+                      if summaries and all(f"best_holdout_topk_k{k}" in s for s in summaries)}}
+                  if args.topk_avg else {}),
+               **{f"cv_mean_k{k}": float(np.mean([s[f"best_holdout_k{k}"] for s in summaries]))
+                  for k in _final_ks(args) if summaries and all(f"best_holdout_k{k}" in s for s in summaries)},
                "variant": {"design": "v2", "backbone": args.backbone,
                            "meta": bool(args.meta), "k_train": args.k_train,
                            "aug": {"rot": args.aug_rot, "shift": args.aug_shift, "scale": args.aug_scale,
@@ -1968,6 +2444,8 @@ def main() -> None:
                            "lora_wd": args.lora_wd,
                            "paper_aug": bool(args.paper_aug),
                            "mono_slice": bool(args.mono_slice),
+                           **({"slice_stem": int(args.slice_stem), "slice_stem_lr": float(args.slice_stem_lr)}
+                              if args.slice_stem else {}),
                            "series_set": args.series_set,
                            "series_cap": (int(args.series_cap) if args.series_set == "all" else None),
                            "series_cache": (str(args.cache) if args.series_set else None),
@@ -1977,7 +2455,13 @@ def main() -> None:
                                            if args.factor_lora_r > 0 else None),
                            "lora_targets": args.lora_targets,
                            "encoder_img": int(args.encoder_img),
+                           **({"vit_adapter": dict(args.vit_adapter_built), "vit_adapter_lr": float(args.vit_adapter_lr)}
+                              if getattr(args, "vit_adapter_built", None) else {}),
                            "mirror_p": float(args.mirror_p), "mirror_swap": int(args.mirror_swap),
+                           # keys absent at their defaults, so merges against older folds keep working
+                           **({"mirror_geom": args.mirror_geom} if args.mirror_geom != "negate" else {}),
+                           **({"pos_weight": 1, "pos_weight_clip": float(args.pos_weight_clip)}
+                              if args.pos_weight else {}),
                            "label_q": int(args.label_q),
                            "flat_pool": bool(args.flat_pool),
                            "series_moments": bool(args.series_moments),
@@ -2032,7 +2516,8 @@ def main() -> None:
                            "full_data": bool(args.full_data),
                            "swa_start": (args.swa_start if args.full_data else None),
                            "swa_end": (args.swa_end if args.full_data else None),
-                           **({"xview": args.xview_cfg.to_dict()} if args.xview_cfg is not None else {})}},
+                           **({"xview": args.xview_cfg.to_dict()} if args.xview_cfg is not None else {}),
+                           **objective_variant(args)}},
               open(args.out / "scores_folds.json", "w"), indent=1)
     log("---- CV summary ----")
     for s in summaries:

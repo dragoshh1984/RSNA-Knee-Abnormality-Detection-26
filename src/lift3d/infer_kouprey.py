@@ -32,8 +32,12 @@ FAMILY = "kouprey-tokens"
 
 
 def build_member(ckpt: Path, cfg: dict, dev) -> K.TokenRoutedNet:
-    net = K.TokenRoutedNet(c_tok=int(cfg["c_tok"]))
     ck = torch.load(ckpt, map_location="cpu", weights_only=False)
+    run_cfg = ck.get("config", {})                     # the trainer stores vars(args) as strings in best.pt
+    head_mode = cfg.get("route_head", run_cfg.get("route_head", "roi"))
+    anywhere = cfg.get("anywhere_max", run_cfg.get("anywhere_max", "False"))
+    anywhere = anywhere if isinstance(anywhere, bool) else anywhere == "True"
+    net = K.TokenRoutedNet(c_tok=int(cfg["c_tok"]), head_mode=head_mode, anywhere_max=anywhere)
     net.load_state_dict(ck["net"], strict=True)
     return net.to(dev).eval()
 

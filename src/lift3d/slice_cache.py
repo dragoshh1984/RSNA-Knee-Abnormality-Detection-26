@@ -63,6 +63,7 @@ def process_series(series_dir: str, files: list[str], band_idx: np.ndarray, px: 
     """-> (uint8 [n, 336, 336] or None if absent, stats)."""
     torch = _init_torch()
     F = torch.nn.functional
+    from rsna_baseline.data.dicom_read import intensity_percentiles   # after _init_torch: it imports torch
     planes = [_decode(os.path.join(series_dir, f)) for f in files]
     n = len(planes)
     stats = {"n_decode_fail": sum(p is None for p in planes), "n_shape_zeroed": 0,
@@ -105,7 +106,7 @@ def process_series(series_dir: str, files: list[str], band_idx: np.ndarray, px: 
             sl_c = slice(max(0, cx - half), cx + half)
             stats["crop"] = 1
     vol_band = vol_band[:, sl_r, sl_c]
-    lo_v, hi_v = np.percentile(vol_band, [1, 99])
+    lo_v, hi_v = np.percentile(vol_band, list(intensity_percentiles()))
     stats["lo_v"], stats["hi_v"] = float(lo_v), float(hi_v)
     denom = max(hi_v - lo_v, 1e-6)
 

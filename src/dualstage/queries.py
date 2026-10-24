@@ -344,6 +344,13 @@ class LabelQueries(nn.Module):
                                  "w": int(w_), "s_max": int(s_max)})
         out = torch.einsum("bhql,blhd->bqhd", attn, self._heads(vp)).reshape(b, self.n_q, d)
         h = self.out_norm(self.o_proj(out) + self.q.float()[None])
+        qmix = getattr(self, "_qmix", None) if self.training else None
+        if qmix is not None:
+            # `aardvark` manifold mixup on the per-finding query outputs, before the classifier (training only;
+            # set by `StudyNetV2.set_query_mixup`, never set = no-op). Geometry is untouched: each study's tokens
+            # and anchors were attended to unmixed.
+            perm, lam = qmix
+            h = lam * h + (1.0 - lam) * h[perm]
         res = {"logit": self._read(h)}
         if self.join == "reweight":
             s = scores.mean(1)                                                 # (B, Q, L) heads averaged

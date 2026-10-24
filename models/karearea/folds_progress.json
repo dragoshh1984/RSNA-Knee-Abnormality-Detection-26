@@ -1,0 +1,28 @@
+{
+ "per_fold": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8780683932688492,
+   "best_epoch": 16,
+   "n_holdout": 881,
+   "best_holdout_k16": 0.8803420836800194,
+   "best_holdout_k22": 0.8809647305528072,
+   "best_holdout_topk": 0.8783689055245634,
+   "topk_epochs": [
+    16,
+    17,
+    18
+   ],
+   "topk_scores": [
+    0.8780683932688492,
+    0.8777030145453004,
+    0.8775439771784851
+   ],
+   "topk_nonfinite": 0,
+   "topk_hard": 0.7436493440041277,
+   "topk_typical": 0.8894730049941142,
+   "best_holdout_topk_k16": 0.8806421473814416,
+   "best_holdout_topk_k22": 0.8813596178235175
+  }
+ ]
+}

@@ -1,0 +1,28 @@
+{
+ "id": "dragoshh1984/rsna-knee-pubblend-il",
+ "title": "rsna knee pubblend il",
+ "code_file": "rsna-knee-pubblend-il.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_tpu": false,
+ "enable_internet": false,
+ "machine_shape": "NvidiaTeslaT4",
+ "docker_image": "gcr.io/kaggle-private-byod/python@sha256:2757e0c7d1e0a9cb43da657b97e223c321a98f5014bdf64f44f2f6b083ad2b2f",
+ "dataset_sources": [
+  "heliosli/rsna-knee-compact-v1",
+  "nartaa/rsna-knee-publication-swa-weights-20261007",
+  "heliosli/rsna-orthofoundation-fold0-epoch7-20261004",
+  "dragoshh1984/rsna-knee-indri-weights",
+  "dragoshh1984/rsna-knee-code",
+  "dragoshh1984/rsna-knee-loris-weights"
+ ],
+ "competition_sources": [
+  "rsna-knee-abnormality-detection"
+ ],
+ "model_sources": [
+  "metaresearch/dinov2/PyTorch/small/1"
+ ],
+ "kernel_sources": []
+}

@@ -479,33 +479,93 @@ def lift_token_rois(items: list[dict], dev: torch.device, n: int = TOK_ROI_N, to
     return feat, mask
 
 
+HEAD_MODES = ("roi", "finding", "compartment")
+# compartment head (Spirit-Bomb, RSNA-2024 lumbar 13th place: one model per level-SIDE): the medial and lateral
+# tibiofemoral findings are ONE task each, read from the medial crop and from the lateral crop mirrored along U onto
+# the medial orientation. Every other finding is its own task.
+TASKS = ("ACL", "MCL", "Meniscus", "TF OA", "PF OA", "Effusion", "Synovitis", "Baker's", "Contusion", "Fracture")
+TASK_OF = {"Medial Meniscus": "Meniscus", "Lateral Meniscus": "Meniscus", "Medial OA": "TF OA", "Lateral OA": "TF OA"}
+ANYWHERE = ("Contusion", "Fracture")        # --anywhere-max: max over every ROI (Spirit-Bomb's max over both sides)
+
+
 class TokenRoutedNet(nn.Module):
     """Per-slot Linear(C->32)+slot embedding (markhor's adapter) -> concat 6x32 + 6 masks + coverage = 199 ch per ROI
     voxel -> Conv1³ 64 -> 2 RB @16³ -> 96 @8³ (2 RB) -> 128 @4³ (2 RB) -> GAP||GMP (256) = ROI embedding; then the
-    RoutedNet per-finding heads [embed(ROI_f) || embed(whole) || roi_emb(ROI_f)], zero-initialised output."""
+    RoutedNet per-finding heads [embed(ROI_f) || embed(whole) || roi_emb(ROI_f)], zero-initialised output.
+
+    ``head_mode``:
+      "roi"          the original head (state dict unchanged). Findings that share an ROI get the SAME input, so
+                     their logits differ only by ``finding_bias``: identical rankings, measured on mangabey fold 0
+                     (Spearman 1.0000 for Medial Meniscus/Medial OA, Lateral Meniscus/Lateral OA, Effusion/Synovitis,
+                     Contusion/Fracture).
+      "finding"      adds a per-finding embedding to the head input, so those findings can rank differently.
+      "compartment"  "finding" with weight sharing across sides: the lateral crop is mirrored along U (medial
+                     orientation), lateral findings use the medial ROI embedding and the medial finding's task
+                     embedding, plus a 2-entry side embedding (zero-init) so the sides can still separate.
+                     ``finding_bias`` stays per finding (side prevalences differ).
+    ``anywhere_max`` (finding/compartment only): Contusion and Fracture take the max logit over every ROI."""
 
     GROUPS = ("stem", "body", "head")
 
-    def __init__(self, c_tok: int = 128):
+    def __init__(self, c_tok: int = 128, head_mode: str = "roi", anywhere_max: bool = False):
         super().__init__()
         from rsna_baseline.config import TARGETS
 
         from .net3d import C_ADAPT, SlotAdapter
+        if head_mode not in HEAD_MODES:
+            raise ValueError(f"head_mode {head_mode!r} not in {HEAD_MODES}")
+        if anywhere_max and head_mode == "roi":
+            raise ValueError("anywhere_max needs head_mode finding or compartment (roi has no per-finding input)")
+        self.head_mode, self.anywhere_max = head_mode, bool(anywhere_max)
         self.stem = nn.ModuleDict({"adapter": SlotAdapter(c_tok),
                                    "conv_in": nn.Conv3d(N_SLOT * C_ADAPT + N_SLOT + 1, 64, 1)})
         self.body = nn.Sequential(ResBlock3d(64), ResBlock3d(64), _down(64, 96), ResBlock3d(96), ResBlock3d(96),
                                   _down(96, 128), ResBlock3d(128), ResBlock3d(128), nn.GroupNorm(8, 128), nn.GELU())
         self.embed_dim = 256
         self.roi_idx = torch.tensor([ROI_NAMES.index(ROUTE[t]) for t in TARGETS])
-        self.head = nn.ModuleDict({"roi_emb": nn.Embedding(len(ROI_NAMES), 64),
-                                   "mlp": nn.Sequential(nn.Linear(2 * self.embed_dim + 64, 256), nn.GELU(), nn.Dropout(0.2)),
-                                   "out": nn.Linear(256, 1)})
+        self.lat = ROI_NAMES.index("lateral")
+        d_in = 2 * self.embed_dim + 64
+        head = {"roi_emb": nn.Embedding(len(ROI_NAMES), 64)}
+        if head_mode == "finding":
+            self.task_idx = torch.arange(N_TARGET)
+            head["task_emb"] = nn.Embedding(N_TARGET, 64)
+            d_in += 64
+        elif head_mode == "compartment":
+            self.task_idx = torch.tensor([TASKS.index(TASK_OF.get(t, t)) for t in TARGETS])
+            # lateral findings read the medial ROI embedding: the mirrored lateral crop IS a medial-oriented crop
+            self.roi_emb_idx = torch.tensor([ROI_NAMES.index("medial") if ROUTE[t] == "lateral" else ROI_NAMES.index(ROUTE[t])
+                                             for t in TARGETS])
+            self.side_idx = torch.tensor([1 if ROUTE[t] == "lateral" else 0 for t in TARGETS])
+            head["task_emb"] = nn.Embedding(len(TASKS), 64)
+            head["side_emb"] = nn.Embedding(2, 16)
+            nn.init.zeros_(head["side_emb"].weight)
+            d_in += 64 + 16
+        self.anywhere = torch.tensor([TARGETS.index(t) for t in ANYWHERE])
+        head["mlp"] = nn.Sequential(nn.Linear(d_in, 256), nn.GELU(), nn.Dropout(0.2))
+        head["out"] = nn.Linear(256, 1)
+        self.head = nn.ModuleDict(head)
         self.head["out"].weight.data.zero_()
         self.head["out"].bias.data.zero_()
         self.head.register_parameter("finding_bias", nn.Parameter(torch.zeros(N_TARGET)))
 
+    def _logits(self, e: torch.Tensor, roi: torch.Tensor, emb_roi: torch.Tensor, task: torch.Tensor | None,
+                side: torch.Tensor | None) -> torch.Tensor:
+        """e (B, R, d); roi / emb_roi / task / side (F,) index tensors -> (B, F) logits without finding_bias."""
+        B = e.shape[0]
+        own = e[:, roi]
+        whole = e[:, ROI_NAMES.index("whole")].unsqueeze(1).expand_as(own)
+        parts = [own, whole, self.head["roi_emb"](emb_roi).expand(B, -1, -1)]
+        if task is not None:
+            parts.append(self.head["task_emb"](task).expand(B, -1, -1))
+        if side is not None:
+            parts.append(self.head["side_emb"](side).expand(B, -1, -1))
+        return self.head["out"](self.head["mlp"](torch.cat(parts, dim=-1))).squeeze(-1)
+
     def forward(self, feat: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         B, R = feat.shape[:2]
+        if self.head_mode == "compartment":            # lateral crop -> medial orientation (U is the first grid axis)
+            feat = torch.cat([feat[:, :self.lat], feat[:, self.lat:self.lat + 1].flip(4), feat[:, self.lat + 1:]], 1)
+            mask = torch.cat([mask[:, :self.lat], mask[:, self.lat:self.lat + 1].flip(3), mask[:, self.lat + 1:]], 1)
         ad = self.stem["adapter"]
         chans = []
         for k in range(N_SLOT):
@@ -516,11 +576,26 @@ class TokenRoutedNet(nn.Module):
         x = torch.cat(chans + [m, m.mean(1, keepdim=True)], dim=1)
         f = self.body(self.stem["conv_in"](x))
         e = torch.cat([f.mean((2, 3, 4)), f.amax((2, 3, 4))], dim=1).view(B, R, -1).float()
-        ri = self.roi_idx.to(feat.device)
-        own = e[:, ri]
-        whole = e[:, ROI_NAMES.index("whole")].unsqueeze(1).expand_as(own)
-        h = torch.cat([own, whole, self.head["roi_emb"](ri).expand(B, -1, -1)], dim=-1)
-        return self.head["out"](self.head["mlp"](h)).squeeze(-1) + self.head.finding_bias
+        dv = feat.device
+        ri = self.roi_idx.to(dv)
+        if self.head_mode == "roi":
+            own = e[:, ri]
+            whole = e[:, ROI_NAMES.index("whole")].unsqueeze(1).expand_as(own)
+            h = torch.cat([own, whole, self.head["roi_emb"](ri).expand(B, -1, -1)], dim=-1)
+            return self.head["out"](self.head["mlp"](h)).squeeze(-1) + self.head.finding_bias
+        task = self.task_idx.to(dv)
+        if self.head_mode == "finding":
+            emb_roi, side = ri, None
+        else:
+            emb_roi, side = self.roi_emb_idx.to(dv), self.side_idx.to(dv)
+        z = self._logits(e, ri, emb_roi, task, side)
+        if self.anywhere_max:
+            aw = self.anywhere.to(dv)
+            rr = torch.arange(R, device=dv)                                  # every ROI, own embedding, no side
+            za = torch.stack([self._logits(e, rr, rr, task[i].expand(R), None if side is None else
+                                           torch.zeros(R, dtype=torch.long, device=dv)).amax(1) for i in aw.tolist()], 1)
+            z = z.index_copy(1, aw, za)
+        return z + self.head.finding_bias
 
 
 SLICETOK = Path(__file__).resolve().parents[2] / "cache" / "kouprey_slicetok_dinob_pca128"

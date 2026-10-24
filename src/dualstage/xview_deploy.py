@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from .xview import PLANES, SeriesPose, StudyFrame, XviewGeometry, _slots
+from .xview import PLANES, SeriesPose, StudyFrame, XviewGeometry, _slots, set_image_size
 
 HDR_THREADS = 8
 
@@ -66,9 +66,14 @@ def geometry_for_chunk(studies: list[str], slot_map: dict, lat_map: dict, M: np.
     """
     from lift3d.lift import MAX_SLOT_OFFSET_MM, SLOT_PRIORITY, CanonicalFrame, canonical_frame, crop_centre
     from lift3d.lift import SlotSeries
+    from lift3d import manifest as _lman
     from lift3d.manifest import band_indices, crop_params
     from lift3d.window_coords import cache_to_dicom
 
+    from rsna_baseline import config as bconfig
+
+    # token grid of the pixels this chunk was decoded at (adopt_config_globals set it from the member's pixel group)
+    set_image_size(int(bconfig.IMG))
     t0 = time.time()
     slot_names = [n for n, _ in _slots()]
     slot_plane = {n: p for n, p in _slots()}
@@ -141,7 +146,10 @@ def geometry_for_chunk(studies: list[str], slot_map: dict, lat_map: dict, M: np.
                 col_dir=np.asarray(g.col_dir, float), normal=np.asarray(g.normal, float),
                 dr=float(g.spacing_rc[0]), dc=float(g.spacing_rc[1]), r0=ss.r0, c0=ss.c0, h=ss.h, w=ss.w,
                 flip_x=(ss.side == "R" and ss.plane in ("Coronal", "Axial")),
-                d_of_cache=np.asarray(cache_to_dicom(band_indices(len(g.files)), ss.side, ss.plane), np.int64),
+                # n_slice from the ADOPTED pixel group (32 for the band 2-98% caches), not lift3d.manifest's
+                # 24-slice module default: the decode above read CACHE_SLICES positions, so the geometry must too.
+                d_of_cache=np.asarray(cache_to_dicom(band_indices(len(g.files), n_slice=int(bconfig.CACHE_SLICES or _lman.CACHE_SLICES)),
+                                                     ss.side, ss.plane), np.int64),
                 slice_k=np.asarray(g.slice_k, float), gap=float(g.slice_gap), plane=PLANES.index(ss.plane))
 
     n_present = int((M > 0.5).sum())

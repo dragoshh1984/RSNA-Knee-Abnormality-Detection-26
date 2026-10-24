@@ -1,0 +1,17 @@
+{
+ "solo": {
+  "tag": "[MATUKU-X5-K16]",
+  "point": 0.9520359326819979,
+  "lo": 0.9500359326819979,
+  "hi": 0.9540359326819979,
+  "msg": "[MATUKU-X5-K16] matuku x5 (loris + slice jitter +-3 + grouped series adapters factor-LoRA r8, mix labels), ONE k16 view, batch 2, 160 units T4x2. matuku x5 OOF(rank) k6 0.8820 / k16 0.8837 / k22 0.8839 (loris x5 0.8777 / 0.8807 / 0.8811; k16 +0.0030, folds up 4/5 [+0.0035/-0.0009/+0.0050/+0.0024/+0.0050]); CV k6 0.8823+-0.0090; hard k16 0.7314 (+0.0058), typical k16 0.8973 (+0.0029). PRE-REG = OOF k16 + LORIS-K16 offset +0.0683 -> point 0.9520, band 0.950-0.954. vs LORIS-K16 0.949."
+ },
+ "tri": {
+  "tag": "[MATUKU-TRI-MIX]",
+  "point": 0.953517966340999,
+  "lo": 0.9515179663409989,
+  "hi": 0.955517966340999,
+  "msg": "[MATUKU-TRI-MIX] LORIS-TRI-K16-MIX (0.952) with loris -> matuku only: matuku x5 k16 (0.50) + potto x5 (0.30) + galago x5 (0.20), rank_scope=all, batch 2, 220 units T4x2. matuku k16 OOF 0.8837 vs loris 0.8807. PRE-REG = 0.952 + 0.5 x (+0.0030) -> point 0.9535, band 0.952-0.956."
+ },
+ "journal": "- 2026-10-19 20:49 **PRE-REGISTRATION MATUKU-X5-K16 + MATUKU-TRI-MIX** (matuku promotion, outputs/smoke_runs/matuku_promotion_chain.sh; read-out models/matuku-cv5/keval_sweep.json). matuku x5 OOF(rank) k6 0.8820 / k16 0.8837 / k22 0.8839 (loris x5 0.8777 / 0.8807 / 0.8811; k16 +0.0030, folds up 4/5 [+0.0035/-0.0009/+0.0050/+0.0024/+0.0050]); CV k6 0.8823+-0.0090; hard k16 0.7314 (+0.0058), typical k16 0.8973 (+0.0029). (1) [MATUKU-X5-K16] matuku x5, ONE k16 view, batch 2, 160 units T4x2: predicted = OOF k16 0.8837 + LORIS-K16 offset +0.0683 (57083316) = **0.9520, band 0.950-0.954**. (2) [MATUKU-TRI-MIX] LORIS-TRI-K16-MIX with loris -> matuku only (0.50/0.30/0.20, 220 units T4x2): predicted = 0.952 + 0.5 x (0.8837 - 0.8807) = **0.9535, band 0.952-0.956**. Caveat: matuku's single-fold offset (+0.0627 at k6, MATUKU-F0-MIX) ran 0.0016 below loris f0's (+0.0643), so the lower half of each band is the likelier landing if that carries to x5."
+}

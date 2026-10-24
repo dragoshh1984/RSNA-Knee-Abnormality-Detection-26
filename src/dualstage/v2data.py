@@ -33,16 +33,25 @@ def triplet_centres(n_distinct: int, k: int, jitter: bool, rng, max_jit: float =
 
 
 def load_triplets(C, n_distinct, sel, k: int, jitter: bool, rng, max_jit: float = 1.0,
-                  centres_out: np.ndarray | None = None):
-    """-> (len(sel), n_slot, k, 3, H, W) uint8. Absent slots are zero and masked later.
+                  centres_out: np.ndarray | None = None, width: int = 3):
+    """-> (len(sel), n_slot, k, width, H, W) uint8. Absent slots are zero and masked later.
 
     ``centres_out`` (len(sel), n_slot, k) int64, optional: filled with the triplet centres actually used (the
     xview arms need them to place every token in patient mm). It only RECORDS the value of the one
     `triplet_centres` call that already happens, so the generator is consumed exactly as without it.
+
+    ``width`` (odd, default 3 = the triplet, byte-identical to before): slices per window for the learned slice
+    combiner (`v2model.SliceCombiner`, --slice-stem N). The window is the N slices centred on the SAME centre
+    (c-h .. c+h, h = N // 2), clipped to [0, nd-1] (edge replication). Because centres lie in [1, nd-2], the middle
+    three channels are exactly the triplet the width-3 path returns, for every nd (nd < 3 included); the generator is
+    consumed identically (centres are drawn the same way, the width only changes which slices are gathered).
     """
+    if width < 3 or width % 2 == 0:
+        raise ValueError(f"width must be an odd integer >= 3, got {width}")
     n_slot = C.shape[1]
     H, W = C.shape[3], C.shape[4]
-    out = np.zeros((len(sel), n_slot, k, 3, H, W), np.uint8)
+    out = np.zeros((len(sel), n_slot, k, width, H, W), np.uint8)
+    half = width // 2
     for bi, i in enumerate(sel):
         for s in range(n_slot):
             nd = int(n_distinct[i, s])
@@ -52,8 +61,11 @@ def load_triplets(C, n_distinct, sel, k: int, jitter: bool, rng, max_jit: float 
             if centres_out is not None:
                 centres_out[bi, s, :] = cs
             for ti, c in enumerate(cs):
-                lo = max(0, min(c - 1, nd - 3)) if nd >= 3 else 0
-                idx = np.clip(np.arange(lo, lo + 3), 0, nd - 1)
+                if width == 3:
+                    lo = max(0, min(c - 1, nd - 3)) if nd >= 3 else 0
+                    idx = np.clip(np.arange(lo, lo + 3), 0, nd - 1)
+                else:
+                    idx = np.clip(np.arange(c - half, c + half + 1), 0, nd - 1)
                 out[bi, s, ti] = C[i, s, idx]
     return out
 

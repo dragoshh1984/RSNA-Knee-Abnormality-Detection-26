@@ -1,0 +1,20 @@
+{
+ "hpo_study": "zacatuche",
+ "hpo_trial": 3,
+ "base_recipe": "indri (queue_v34t.sh INDRI)",
+ "fold": 0,
+ "params": {
+  "lr_encoder": 2.2725027315073255e-05,
+  "unfreeze_last": 6,
+  "lr_new": 0.0005426525583316838,
+  "factor_lora_lr": 9.663835649948343e-06,
+  "slice_jitter": 0,
+  "ema_decay": 0.0,
+  "k_train": 4
+ },
+ "train_label_table": "cache/labels_v2jev_mean/report_labels_v2jev_mean.csv",
+ "eval_labels": "v2 + gold",
+ "selection": "fold holdout macro AUC at k_eval 6",
+ "rerun_cmd": "nice -n 10 uv run --no-sync python scripts/train_v2_folds.py --k-eval 6 --batch 4 --seed 2026 --meta 1 --lr-schedule onecycle --window-mil 0 --xv-lq anchor --backbone vit_base_patch14_dinov2.lvd142m --factor-lora-r 8 --factor-lora-alpha 16 --factor-lora-lr-ratio 16 --xv-lq-join add --patience 10 --resume --train-label-table cache/labels_v2jev_mean/report_labels_v2jev_mean.csv --epochs 60 --lr-encoder 2.273e-05 --unfreeze-last 6 --lr-new 0.0005427 --factor-lora-lr 9.664e-06 --ema-decay 0 --k-train 4 --slice-aug-from-epoch 0 --final-k-eval '' --folds 0 --out /home/babi/projects/rsna-knee-abnormality-2026/models/zacatuche-t003",
+ "est_sec_per_epoch": 337.6
+}

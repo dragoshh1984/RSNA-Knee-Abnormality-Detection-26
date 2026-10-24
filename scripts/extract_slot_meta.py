@@ -45,7 +45,10 @@ def main() -> None:
     hdr = annotate(walk("train_series"))
     series = pd.read_csv(root / "train_series.csv")
     plane_map = dict(zip(series["SeriesInstanceUID"], series["Anatomical_Plane"]))
-    slot_map = pick_slots(hdr, plane_map)
+    # The cache's own recorded slot rule (absent = strict): a plane-fallback cache's slot_meta must describe the
+    # series that cache actually holds in each slot.
+    fb = json.loads((args.cache / "meta.json").read_text()).get("rules", {}).get("plane_fallback")
+    slot_map = pick_slots(hdr, plane_map, plane_fallback=fb or None)
 
     out = np.zeros((len(uids), len(SLOTS), len(COLS)), np.float32)
     for i, u in enumerate(uids):

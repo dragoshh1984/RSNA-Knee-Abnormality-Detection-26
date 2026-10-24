@@ -111,6 +111,17 @@ RULES_NATIVE = {"order": "normal", "lat": "centre",
 RULES_LEGACY = {"order": "dominant_axis", "lat": "corner_x",
                 "slot_fallback": True, "decode_fill": "zero"}
 RULES = dict(RULES_NATIVE)
+# Opt-in rules: ABSENT from RULES (= off) unless a builder or a member's package sets them,
+# so every existing cache/manifest/package keeps recording - and comparing equal to - the
+# four-key dict above. Values a package may carry, per key (`adopt_config_globals`).
+#   plane_fallback  fill a slot the strict predicate left empty from an unused same-plane
+#                   series (`data.slots.pick_slots`); "fluid_fs" = the three FLUID_FS slots
+#                   only, "all" = every slot. NEXT_STEPS_raptor_reading.md section 6.
+#   intensity_pct   per-series percentile window `read_slot` normalises to, as "LO-HI";
+#                   absent = "1-99" (every existing cache). "2-98" is the 0.949 public
+#                   notebook's window (NEXT_STEPS_raptor_reading.md section 2).
+RULES_OPT_IN = {"plane_fallback": ("fluid_fs", "all"), "intensity_pct": ("2-98",)}
+INTENSITY_PCT_DEFAULT = (1.0, 99.0)
 LEGACY_LAT_OFFSET_MM = 5.0   # the dead zone the legacy laterality rule was fitted with
 
 LR_HEAD = 1e-3

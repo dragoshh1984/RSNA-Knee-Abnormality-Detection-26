@@ -214,6 +214,15 @@ def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
                      xv_lq_anchor_init=str(xv.get("lq_anchor_init", "anatomical")),
                      xv_lq_anchor_spread_mm=float(xv.get("lq_anchor_spread_mm", 35.0)),
                      xv_seed=int(xv.get("seed", 2026)), xv_lq2=str(xv.get("lq2", "")))
+    # ViT-Adapter (src/dualstage/vit_adapter.py): architecture, written to best.pt by train_v2_folds as `vit_adapter`
+    # (normalised: blocks / dim / heads / win / seed). Absent -> not passed, so every older member builds as before.
+    va_cfg = cfg.get("vit_adapter", ck.get("vit_adapter"))
+    va_kw = {"vit_adapter": dict(va_cfg)} if va_cfg else {}
+    # Learned slice combiner (--slice-stem N): architecture and data width; absent -> not passed (every older member
+    # builds as before). predict_member / fingerprint_forward read the window width back from `model.in_slices`.
+    ss = int(cfg.get("slice_stem", ck.get("slice_stem", 0)) or 0)
+    if ss:
+        va_kw["slice_stem"] = ss
     model = StudyNetV2(backbone=resolve_encoder_spec(cfg["backbone"], pkg_dir, cfg), pretrained=False,
                        img=int(cfg.get("img", 336)),
                        encoder_img=int(cfg.get("encoder_img", ck.get("encoder_img", 0)) or 0),
@@ -229,7 +238,7 @@ def build_member(ckpt_path: Path, cfg: dict, dev) -> torch.nn.Module:
                        window_depth=str(cfg.get("window_depth",
                                                 ck.get("window_depth", "")) or ""),
                        series_moments=bool(cfg.get("series_moments", ck.get("series_moments", False))),
-                       **fusion_kw, **xv_kw).to(dev)
+                       **fusion_kw, **xv_kw, **va_kw).to(dev)
     # A LoRA member's state dict carries adapter tensors that only exist once the Linear
     # layers have been wrapped, so the wrapping has to happen BEFORE the load. The recipe
     # travels in the checkpoint itself (and may be overridden by the manifest), because the
@@ -336,7 +345,8 @@ def fingerprint_forward(model, dev, img: int, k: int = 2, n_slot: int = 6):
     from .v2data import META_COLS
 
     g = torch.Generator().manual_seed(1234)
-    imgs = torch.randint(0, 255, (1, n_slot, int(k), 3, img, img), generator=g, dtype=torch.uint8)
+    imgs = torch.randint(0, 255, (1, n_slot, int(k), int(getattr(model, "in_slices", 3)), img, img), generator=g,
+                         dtype=torch.uint8)
     present = torch.ones(1, n_slot, dtype=torch.bool)
     meta = torch.zeros(1, n_slot, len(META_COLS))
     kw = {}
@@ -406,7 +416,8 @@ def predict_member(model, C, ND, META, M, idx, dev, k_eval: int = 6,
         for k_v, tf in views:
             # xview arms need the triplet centres this draw used, to place every token in patient mm.
             cen = np.full((len(sel), M.shape[1], k_v), -1, np.int64) if xgeo is not None else None
-            imgs = torch.from_numpy(load_triplets(C, ND, sel, k_v, False, rng, centres_out=cen)).to(dev)
+            imgs = torch.from_numpy(load_triplets(C, ND, sel, k_v, False, rng, centres_out=cen,
+                                                  width=getattr(model, "in_slices", 3))).to(dev)
             geo = xgeo(sel, cen, M[sel] > 0.5, k_v) if xgeo is not None else None
             if tf is not None:
                 if xgeo is not None and not getattr(tf, "geometry_safe", False):

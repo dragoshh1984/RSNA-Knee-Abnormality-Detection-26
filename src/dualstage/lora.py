@@ -151,6 +151,12 @@ class FactorLoRALinear(nn.Module):
                                f"input rows {x.shape[0]}; set them right before the block runs")
         bc = torch.cat([self.flora_Bc, self.flora_Bc.new_zeros(1, *self.flora_Bc.shape[1:])], 0)  # + "none" row
         b_row = self.flora_Bp[tags[:, 0]] + bc[tags[:, 1]]                                        # (M, out, r)
+        if x.dim() != 3:
+            # channels-last maps (timm ConvNeXt: (M, H, W, C)): same math with the spatial dims flattened to T
+            shp = x.shape
+            h = x.reshape(shp[0], -1, shp[-1]) @ self.flora_A.T.to(x.dtype)                       # (M, T, r)
+            delta = torch.einsum("mtr,mor->mto", h, b_row.to(x.dtype)).reshape(*shp[:-1], -1)
+            return self.base(x) + delta * self.scaling
         h = x @ self.flora_A.T.to(x.dtype)                                                        # (M, T, r)
         delta = torch.einsum("mtr,mor->mto", h, b_row.to(x.dtype))
         return self.base(x) + delta * self.scaling
@@ -169,6 +175,76 @@ def apply_factor_lora(blocks, r: int, alpha: float, n_plane: int, n_contrast: in
                 out.append(w)
             else:
                 walk(child)
+
+    for blk in blocks:
+        walk(blk)
+    return out
+
+
+class FactorLoRAConv1x1(FactorLoRALinear):
+    """``FactorLoRALinear`` for a 1x1 ``nn.Conv2d`` on an NCHW map (the Linear layers of a timm CoAtNet/MaxViT
+    transformer stage: ``attn.qkv``, ``attn.proj``, ``mlp.fc1``, ``mlp.fc2`` are 1x1 convs there).
+
+    Same parameters, names and semantics (shared ``A (r, in)``, zero-init per-plane / per-contrast ``B (out, r)``,
+    ``s = alpha / sqrt(r)``, per-ROW tags in ``self.tags``), so the optimizer groups, the B-norm diagnostics and the
+    state-dict layout are shared with the ViT path. Only valid for a plain 1x1 conv (stride 1, no padding, groups 1),
+    where conv == a Linear applied at every pixel; anything else is refused at wrap time.
+    """
+
+    def __init__(self, base: nn.Conv2d, r: int, alpha: float, n_plane: int, n_contrast: int) -> None:
+        if not is_plain_conv1x1(base):
+            raise ValueError(f"FactorLoRAConv1x1 needs a plain 1x1 conv, got {base}")
+        nn.Module.__init__(self)
+        self.base = base
+        self.r, self.n_plane, self.n_contrast = r, n_plane, n_contrast
+        self.scaling = alpha / math.sqrt(r)
+        self.flora_A = nn.Parameter(torch.empty(r, base.in_channels))
+        nn.init.kaiming_uniform_(self.flora_A, a=math.sqrt(5))
+        self.flora_Bp = nn.Parameter(torch.zeros(n_plane, base.out_channels, r))
+        self.flora_Bc = nn.Parameter(torch.zeros(n_contrast, base.out_channels, r))
+        self.tags: torch.Tensor | None = None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        tags = self.tags
+        if tags is None or tags.shape[0] != x.shape[0]:
+            raise RuntimeError(f"FactorLoRAConv1x1: tags {None if tags is None else tuple(tags.shape)} do not match "
+                               f"input rows {x.shape[0]}; set them right before the stage runs")
+        bc = torch.cat([self.flora_Bc, self.flora_Bc.new_zeros(1, *self.flora_Bc.shape[1:])], 0)  # + "none" row
+        b_row = self.flora_Bp[tags[:, 0]] + bc[tags[:, 1]]                                        # (M, out, r)
+        h = torch.nn.functional.conv2d(x, self.flora_A.to(x.dtype)[:, :, None, None])            # (M, r, H, W)
+        delta = torch.einsum("mrhw,mor->mohw", h, b_row.to(h.dtype))
+        return self.base(x) + delta * self.scaling
+
+
+def is_plain_conv1x1(m: nn.Module) -> bool:
+    return (isinstance(m, nn.Conv2d) and tuple(m.kernel_size) == (1, 1) and tuple(m.stride) == (1, 1)
+            and tuple(m.dilation) == (1, 1) and m.groups == 1 and m.padding_mode == "zeros"
+            and (m.padding == "valid" or tuple(m.padding) == (0, 0)))
+
+
+def apply_factor_lora_cnn(blocks, r: int, alpha: float, n_plane: int, n_contrast: int,
+                          targets: tuple[str, ...] = DEFAULT_TARGETS,
+                          skip: tuple[str, ...] = ("rel_pos",)) -> list[nn.Module]:
+    """Wrap the per-pixel 'Linear' layers named in ``targets`` inside each block of a timm conv/hybrid encoder:
+    an ``nn.Linear`` on a channels-last map (ConvNeXt ``mlp.fc1/fc2``) -> ``FactorLoRALinear``; a plain 1x1
+    ``nn.Conv2d`` on NCHW (CoAtNet ``attn.qkv/proj``, ``mlp.fc1/fc2``) -> ``FactorLoRAConv1x1``. Subtrees named in
+    ``skip`` are not entered: CoAtNet's ``attn.rel_pos.mlp.fc1/fc2`` are Linears over relative OFFSETS (no image rows,
+    so no per-row tag applies). -> the wrapped modules, in order."""
+    out: list[nn.Module] = []
+
+    def walk(mod: nn.Module) -> None:
+        for name, child in list(mod.named_children()):
+            if name in skip:
+                continue
+            if name in targets and isinstance(child, nn.Linear):
+                w = FactorLoRALinear(child, r, alpha, n_plane, n_contrast)
+            elif name in targets and is_plain_conv1x1(child):
+                w = FactorLoRAConv1x1(child, r, alpha, n_plane, n_contrast)
+            else:
+                walk(child)
+                continue
+            setattr(mod, name, w)
+            out.append(w)
 
     for blk in blocks:
         walk(blk)

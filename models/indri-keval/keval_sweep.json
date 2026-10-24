@@ -1,0 +1,97 @@
+{
+ "note": "indri x5 eval k sweep (built by outputs/smoke_runs/takahe_promotion_readout.py): k6 = indri-cv5 merged_from fold<k>/preds_val.csv, k16/k22 = indri-keval eval_k{16,22}_fold<k>.csv (batch 2); OOF = per-fold rank then pooled; v2+gold truth; hard/typical on the ranked pool (cache/hard_cohort_ids.json)",
+ "files": {
+  "k6": {
+   "0": "models/indri/fold0/preds_val.csv",
+   "1": "models/indri-f1/fold1/preds_val.csv",
+   "2": "models/indri-f2/fold2/preds_val.csv",
+   "3": "models/indri-f3/fold3/preds_val.csv",
+   "4": "models/indri-f4/fold4/preds_val.csv"
+  },
+  "k16": {
+   "0": "models/indri-keval/eval_k16_fold0.csv",
+   "1": "models/indri-keval/eval_k16_fold1.csv",
+   "2": "models/indri-keval/eval_k16_fold2.csv",
+   "3": "models/indri-keval/eval_k16_fold3.csv",
+   "4": "models/indri-keval/eval_k16_fold4.csv"
+  },
+  "k22": {
+   "0": "models/indri-keval/eval_k22_fold0.csv",
+   "1": "models/indri-keval/eval_k22_fold1.csv",
+   "2": "models/indri-keval/eval_k22_fold2.csv",
+   "3": "models/indri-keval/eval_k22_fold3.csv",
+   "4": "models/indri-keval/eval_k22_fold4.csv"
+  }
+ },
+ "cells": {
+  "k6": {
+   "oof": 0.8819822882626775,
+   "hard": 0.7294274298237461,
+   "typical": 0.8956719193609283,
+   "per_fold": [
+    0.882654539624791,
+    0.8719923300667648,
+    0.8948307122743818,
+    0.878297477006566,
+    0.8841102611149142
+   ],
+   "cv_mean": 0.8823770640174835,
+   "cv_sd": 0.007518777150635544,
+   "n": 4407,
+   "n_hard": 441,
+   "folds": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ]
+  },
+  "k16": {
+   "oof": 0.8841996395167054,
+   "hard": 0.7331275921966846,
+   "typical": 0.8976940987045641,
+   "per_fold": [
+    0.8832575539224865,
+    0.8756798426258685,
+    0.897820084269112,
+    0.8800520103555716,
+    0.8861985377757277
+   ],
+   "cv_mean": 0.8846016057897532,
+   "cv_sd": 0.007475045378674013,
+   "n": 4407,
+   "n_hard": 441,
+   "folds": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ]
+  },
+  "k22": {
+   "oof": 0.8844574148622893,
+   "hard": 0.7329213291061724,
+   "typical": 0.8979587614336341,
+   "per_fold": [
+    0.8834898270267365,
+    0.8758774794168046,
+    0.8977975505948143,
+    0.8804330694382708,
+    0.8866884268813381
+   ],
+   "cv_mean": 0.8848572706715927,
+   "cv_sd": 0.007387612431769456,
+   "n": 4407,
+   "n_hard": 441,
+   "folds": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ]
+  }
+ }
+}

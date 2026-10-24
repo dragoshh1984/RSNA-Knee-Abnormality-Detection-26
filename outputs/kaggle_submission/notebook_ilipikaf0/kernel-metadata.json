@@ -1,0 +1,21 @@
+{
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": false,
+ "machine_shape": "NvidiaTeslaT4",
+ "dataset_sources": [
+  "dragoshh1984/rsna-knee-ili-pika-weights",
+  "dragoshh1984/rsna-knee-code"
+ ],
+ "competition_sources": [
+  "rsna-knee-abnormality-detection"
+ ],
+ "model_sources": [
+  "metaresearch/dinov2/PyTorch/small/1"
+ ],
+ "id": "dragoshh1984/rsna-knee-ilipikaf0",
+ "title": "rsna knee ilipikaf0",
+ "code_file": "rsna-knee-ilipikaf0.ipynb"
+}

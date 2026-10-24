@@ -1,0 +1,23 @@
+{
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": true,
+ "enable_internet": false,
+ "machine_shape": "NvidiaTeslaT4",
+ "dataset_sources": [
+  "dragoshh1984/rsna-knee-loris-weights",
+  "dragoshh1984/rsna-knee-phascogale-weights",
+  "dragoshh1984/rsna-knee-wmil-weights",
+  "dragoshh1984/rsna-knee-code"
+ ],
+ "competition_sources": [
+  "rsna-knee-abnormality-detection"
+ ],
+ "model_sources": [
+  "metaresearch/dinov2/PyTorch/small/1"
+ ],
+ "id": "dragoshh1984/rsna-knee-loristrik16",
+ "title": "rsna knee loristrik16",
+ "code_file": "rsna-knee-loristrik16.ipynb"
+}

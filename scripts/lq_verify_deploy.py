@@ -48,6 +48,10 @@ def main() -> None:
     ap.add_argument("--pkg", type=Path, required=True)
     ap.add_argument("--fold", type=int, default=0)
     ap.add_argument("--n", type=int, default=40, help="holdout studies for check A")
+    ap.add_argument("--cache", type=Path, default=PROJECT / "cache" / "dualstage_24sl_336px",
+                    help="the 2D cache the run trained on (e.g. cache/dualstage_32sl_336px_band0298)")
+    ap.add_argument("--manifest", type=Path, default=PROJECT / "cache" / "lift3d_manifest",
+                    help="the lift3d manifest built with that cache's band/slices")
     ap.add_argument("--n-geo", type=int, default=25, help="studies for check B (reads every slice header)")
     ap.add_argument("--out", type=Path, default=PROJECT / "outputs" / "smoke_runs" / "queries" / "deploy_verify.json")
     a = ap.parse_args()
@@ -59,8 +63,11 @@ def main() -> None:
     res: dict = {"run": str(a.run), "pkg": str(a.pkg), "fold": a.fold, "xview": cfg["xview"], "checks": []}
     passed = True
 
-    _, uids, C, M, ND, META = load_real()
-    geom_train = xview.XviewGeometry.from_manifest(PROJECT / "cache" / "lift3d_manifest", uids, M, ND, xcfg.seed,
+    # decode globals (slices / band / crop) from the package, as kaggle_v2 does before geometry_for_chunk
+    from rsna_baseline.inference.package import adopt_config_globals
+    adopt_config_globals(infer_v2.pixel_group_of(man))
+    _, uids, C, M, ND, META = load_real(a.cache)
+    geom_train = xview.XviewGeometry.from_manifest(a.manifest, uids, M, ND, xcfg.seed,
                                                    log=lambda *_: None)
 
     # ---------------------------------------------------------------- A. package path
@@ -69,7 +76,7 @@ def main() -> None:
     idx = np.array([pos[u] for u in rec["StudyInstanceUID"]])
     model = infer_v2.build_member(a.pkg / entry["file"], cfg, dev)
     stats = json.loads(json.dumps(man["meta_stats"]))
-    META_pkg = infer_v2.apply_meta(np.load(PROJECT / "cache" / "dualstage_24sl_336px" / "slot_meta.npy"), M, stats)
+    META_pkg = infer_v2.apply_meta(np.load(a.cache / "slot_meta.npy"), M, stats)
     xg = xview_deploy.DeployXgeo(geom_train, xcfg, dev)
     p = infer_v2.predict_member(model, C, ND, META_pkg, M, idx, dev, k_eval=int(cfg["k_eval"]),
                                 batch=4, n_target=len(TARGETS), xgeo=xg)
@@ -85,7 +92,7 @@ def main() -> None:
     # slot_map records as `build_cache` leaves them, rebuilt from the manifest: the same directories and the same
     # slice order, so any difference is in the header reading / pose maths, which is what this check is for.
     from lift3d import manifest as lman
-    mf = lman.load(PROJECT / "cache" / "lift3d_manifest")
+    mf = lman.load(a.manifest)
     sub = [u for u in rec["StudyInstanceUID"]][:a.n_geo]
     rows = mf.series[mf.series["study"].isin(sub)]
     slot_map: dict = {}

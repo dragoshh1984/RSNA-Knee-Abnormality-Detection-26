@@ -43,8 +43,28 @@ def _paths(out) -> dict:
             "mask": out / "mask.npy", "meta": out / "meta.json"}
 
 
+def _drop_source_pages(recs: list) -> None:
+    """POSIX_FADV_DONTNEED every DICOM file of these series (the decode read some of them).
+
+    `--drop-page-cache` only: a full-corpus build reads tens of GB of DICOM that nothing
+    else on the box re-reads, and left in the page cache it evicts a concurrent training
+    run's memmapped cache. Advisory; a file that cannot be opened is skipped (the decode
+    already reported it if it mattered)."""
+    for rec in recs:
+        for f in rec["files"]:
+            try:
+                fd = os.open(os.path.join(rec["dir"], f), os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            finally:
+                os.close(fd)
+
+
 def build(out: Path, k_cache: int = config.K_CACHE, img: int = config.IMG,
-          limit: int | None = None, log=print) -> dict:
+          limit: int | None = None, log=print, threads: int = PIX_THREADS,
+          drop_page_cache: bool = False) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     p = _paths(out)
     t0 = time.time()
@@ -78,9 +98,26 @@ def build(out: Path, k_cache: int = config.K_CACHE, img: int = config.IMG,
             raise SystemExit(f"{out} holds a cache of shape {old.get('shape')} / band "
                              f"{old.get('band')}; refusing to overwrite with {meta['shape']} "
                              f"/ {meta['band']}. Point --out elsewhere.")
+        # crop and rules change the pixels without changing the shape (e.g. intensity_pct),
+        # so a resume must not attach to a cache built under different ones either.
+        for key in ("crop_mm", "rules"):
+            if key in old and old[key] != meta[key]:
+                raise SystemExit(f"{out} was built with {key}={old[key]!r}; refusing to resume it "
+                                 f"with {key}={meta[key]!r}. Point --out elsewhere.")
 
     mode = "r+" if p["pix"].is_file() and p["pix"].stat().st_size == nbytes else "w+"
-    pix = np.memmap(p["pix"], dtype=np.uint8, mode=mode, shape=shape)
+    if drop_page_cache:
+        # Same bytes at the same offsets as the memmap path, written with pwrite and then
+        # fdatasync + POSIX_FADV_DONTNEED per chunk, so the build never holds more than one
+        # chunk of pixels in the page cache. Absent slots are never written: the file stays
+        # sparse exactly like the memmap build's.
+        fd = os.open(p["pix"], os.O_RDWR | os.O_CREAT | (os.O_TRUNC if mode == "w+" else 0), 0o664)
+        if mode == "w+":
+            os.ftruncate(fd, nbytes)
+        pix = None
+        slot_bytes = k_cache * img * img
+    else:
+        pix = np.memmap(p["pix"], dtype=np.uint8, mode=mode, shape=shape)
     done = (np.load(p["done"]) if (mode == "r+" and p["done"].is_file())
             else np.zeros(n, bool))
     mask = (np.load(p["mask"]) if (mode == "r+" and p["mask"].is_file())
@@ -100,14 +137,30 @@ def build(out: Path, k_cache: int = config.K_CACHE, img: int = config.IMG,
                 for k, (name, plane, _, _) in enumerate(SLOTS)
                 if name in slot_map[uids[i]]]
         _apply_order([j[3] for j in jobs])
-        with ThreadPoolExecutor(max_workers=PIX_THREADS) as pool:
+        with ThreadPoolExecutor(max_workers=threads) as pool:
             for (i, k, plane, _), tile in zip(
                     jobs, pool.map(lambda j: read_slot(j[3], k_cache, img), jobs)):
                 if tile is None:
                     continue
-                pix[i, k] = normalise_laterality(tile, plane, lat_map.get(uids[i])).numpy()
+                arr = normalise_laterality(tile, plane, lat_map.get(uids[i])).numpy()
+                if pix is None:
+                    buf = np.ascontiguousarray(arr, dtype=np.uint8)
+                    if buf.nbytes != slot_bytes:
+                        raise RuntimeError(f"{uids[i]} slot {k}: tile {buf.shape} != ({k_cache}, {img}, {img})")
+                    off = (i * config.N_SLOT + k) * slot_bytes
+                    if os.pwrite(fd, buf, off) != slot_bytes:
+                        raise OSError(f"short write at offset {off}")
+                else:
+                    pix[i, k] = arr
                 mask[i, k] = 1.0
-        pix.flush()
+        if pix is None:
+            os.fdatasync(fd)
+            lo_off = block[0] * config.N_SLOT * slot_bytes
+            hi_off = (block[-1] + 1) * config.N_SLOT * slot_bytes
+            os.posix_fadvise(fd, lo_off, hi_off - lo_off, os.POSIX_FADV_DONTNEED)
+            _drop_source_pages([j[3] for j in jobs])
+        else:
+            pix.flush()
         # done AFTER the pixel flush: a crash between them re-decodes a study, which is
         # cheap; the reverse would leave a study marked complete and half written.
         done[block] = True
@@ -120,6 +173,8 @@ def build(out: Path, k_cache: int = config.K_CACHE, img: int = config.IMG,
         log(f"  {n_done}/{n} studies  {el:.0f}s  {rate:.2f} study/s  "
             f"ETA {(n - n_done) / max(rate, 1e-9) / 60:.1f} min")
 
+    if pix is None:
+        os.close(fd)
     log(f"done: {int(mask.sum())} slot-series filled, {time.time() - t0:.0f}s total")
     return {"uids": uids, "n_done": int(done.sum()), "seconds": time.time() - t0}
 
@@ -396,7 +451,29 @@ def main() -> None:
     ap.add_argument("--band", type=float, nargs=2, default=None, metavar=("LO", "HI"),
                     help="fraction of the ordered stack read_slot samples across (default config.SLICE_BAND "
                          "0.20 0.80); written into meta.json")
+    ap.add_argument("--plane-fallback", choices=("fluid_fs", "all"), default=None,
+                    help="opt-in: fill a slot the strict predicate leaves empty from an unused same-plane series "
+                         "(rsna_baseline.data.slots.pick_slots). Recorded in meta.json rules; default off = strict. "
+                         "To derive from an existing strict cache without re-decoding it, use "
+                         "scripts/build_fallback_cache.py instead.")
+    ap.add_argument("--intensity-pct", choices=bconfig.RULES_OPT_IN["intensity_pct"], default=None,
+                    help="opt-in per-series percentile window (default absent = 1-99, every existing cache). "
+                         "Recorded in meta.json rules, so packages built from this cache carry it to deploy.")
+    ap.add_argument("--threads", type=int, default=PIX_THREADS,
+                    help=f"decode threads (default PIX_THREADS={PIX_THREADS})")
+    ap.add_argument("--drop-page-cache", action="store_true",
+                    help="write pixels with pwrite + fdatasync + FADV_DONTNEED per chunk and drop the DICOM "
+                         "sources from the page cache, so a build next to a training run does not evict its "
+                         "cache. Same bytes as the default memmap writer.")
     args = ap.parse_args()
+    if args.plane_fallback is not None:
+        bconfig.RULES = {**bconfig.RULES, "plane_fallback": args.plane_fallback}
+        print(f"RULES plane_fallback = {args.plane_fallback}")
+    if args.intensity_pct is not None:
+        bconfig.RULES = {**bconfig.RULES, "intensity_pct": args.intensity_pct}
+        print(f"RULES intensity_pct = {args.intensity_pct}")
+    if args.img % 14:
+        print(f"WARNING: --img {args.img} is not a multiple of 14 (DINOv2 patch); fine for other encoders")
     if args.band is not None:
         lo, hi = args.band
         if not 0.0 <= lo < hi <= 1.0:
@@ -410,7 +487,8 @@ def main() -> None:
         print(f"CROP_MM overridden to {bconfig.CROP_MM} mm "
               f"-> pitch {bconfig.CROP_MM / args.img:.4f} mm/px, "
               f"token pitch {14 * bconfig.CROP_MM / args.img:.2f} mm at patch 14")
-    build(args.out, args.k_cache, args.img, args.limit)
+    build(args.out, args.k_cache, args.img, args.limit, threads=args.threads,
+          drop_page_cache=args.drop_page_cache)
 
 
 if __name__ == "__main__":

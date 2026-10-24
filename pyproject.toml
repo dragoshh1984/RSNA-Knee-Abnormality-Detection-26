@@ -21,6 +21,7 @@ dependencies = [
     "accelerate>=1.14.0",
     "einops>=0.8.2",
     "h5py>=3.16.0",
+    "optuna>=5.0.0",
 ]
 
 [tool.uv]

@@ -105,7 +105,9 @@ def main() -> None:
     for k, src in sorted(folds.items()):
         dst = out / f"{args.system}_fold{k}.pt"
         shutil.copy2(src, dst)
-        cfg = {"c_tok": c_tok}
+        run_cfg = torch.load(dst, map_location="cpu", weights_only=False).get("config", {})
+        cfg = {"c_tok": c_tok, "route_head": run_cfg.get("route_head", "roi"),
+               "anywhere_max": run_cfg.get("anywhere_max", "False") == "True"}
         net = IK.build_member(dst, cfg, dev)
         fp = IK.net_fingerprint(net, dev, c_tok)
         del net

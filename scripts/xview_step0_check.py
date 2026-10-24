@@ -222,10 +222,10 @@ def mode_synthetic(a) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------- coords
-def load_real():
+def load_real(cache=None):
     from dualstage import cache_memmap
     from dualstage.v2data import normalise_meta
-    cache = PROJECT / "cache" / "dualstage_24sl_336px"
+    cache = PROJECT / "cache" / "dualstage_24sl_336px" if cache is None else cache
     uids, C, M = cache_memmap.load(cache)
     ND = np.load(cache / "n_distinct.npy")
     META = normalise_meta(np.load(cache / "slot_meta.npy"), M)

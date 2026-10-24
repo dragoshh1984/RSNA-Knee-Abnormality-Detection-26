@@ -19,6 +19,15 @@ Done:
   no-swap mirror fights them); label mix `mazama` runs **last**; OAI excluded.
 - `saki` is the **140 mm half** of Raptor geometry only. 392 px is blocked by `IMG = 336` hard-coded in
   `dualstage/xview.py`, `lift3d/lift.py`, `lift3d/window_coords.py`, `lift3d/manifest.py` and the deploy path.
+- **2026-10-12 — 2–98 window and 392 px caches** (24 sl, band 20–80 %, 130 mm, strict slots; deploy parity byte-exact):
+  - `cache/dualstage_24sl_336px_win0298` + `cache/lift3d_manifest_win0298`: opt-in rule `intensity_pct="2-98"`
+    (`config.RULES_OPT_IN`, `dicom_read.intensity_percentiles`, `cache_memmap --intensity-pct`), recorded in
+    meta rules, so packages carry it to `adopt_config_globals`/`read_slot` on Kaggle.
+  - `cache/dualstage_24sl_392px` + `cache/lift3d_manifest_392px` (`cache_memmap --img 392`, `lift3d_manifest --img 392`).
+    xview token geometry reads the grid from the manifest's `img` (`xview.set_image_size`; deploy from the adopted
+    pixel group). Trainer: `--encoder-img 392` until train_v2_folds reads img from the cache meta.
+    `lift3d/lift.py`, `window_coords.py`, `slice_cache.py` (3D/kouprey paths) are still 336-only.
+  - `cache_memmap --drop-page-cache` writes with pwrite + FADV_DONTNEED (same bytes; for builds next to training).
 
 Sources (read 2026-10-10):
 - Discussion 746792 (nartaa, "Reaching 0.949 with one CoAtNet"): `outputs/kaggle_discussions/746792.md`.

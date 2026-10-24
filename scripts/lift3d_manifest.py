@@ -113,16 +113,37 @@ def main() -> None:
                     help="CROP_MM of the 2D cache this manifest describes (default config.CROP_MM 130)")
     ap.add_argument("--cache-slices", type=int, default=None,
                     help="K_CACHE of the 2D cache this manifest describes (default 24)")
+    ap.add_argument("--plane-fallback", choices=("fluid_fs", "all"), default=None,
+                    help="opt-in slot rule of the 2D cache this manifest describes (rsna_baseline.data.slots."
+                         "pick_slots); default off = strict. Must equal that cache's meta.json rules.")
+    ap.add_argument("--intensity-pct", choices=bconfig.RULES_OPT_IN["intensity_pct"], default=None,
+                    help="opt-in intensity window of the 2D cache this manifest describes; recorded in meta.json "
+                         "rules only (geometry does not depend on it). Must equal that cache's meta.json rules.")
+    ap.add_argument("--img", type=int, default=None,
+                    help="in-plane size of the 2D cache this manifest describes (default 336). Geometry rows do "
+                         "not depend on it; meta.json img does, and xview.XviewGeometry reads its token grid "
+                         "(img / 14) from there.")
+    ap.add_argument("--extra-slice-order", type=Path, default=None,
+                    help="JSONL {series_uid, files, good} of slice orders for slot series absent from "
+                         "--slice-order (a plane-fallback cache's orders_fallback.jsonl: the order its decode used)")
     args = ap.parse_args()
+    if args.plane_fallback is not None:
+        bconfig.RULES = {**bconfig.RULES, "plane_fallback": args.plane_fallback}
     if args.band is not None:
         if not 0.0 <= args.band[0] < args.band[1] <= 1.0:
             raise SystemExit(f"--band {args.band}: need 0 <= LO < HI <= 1")
         bconfig.SLICE_BAND = tuple(float(x) for x in args.band)
+    if args.intensity_pct is not None:
+        bconfig.RULES = {**bconfig.RULES, "intensity_pct": args.intensity_pct}
+    if args.img is not None:
+        if args.img <= 0 or args.img % 14:
+            raise SystemExit(f"--img {args.img}: must be a positive multiple of the DINOv2 patch (14)")
+        M.IMG = int(args.img)
     if args.cache_slices is not None:
         M.CACHE_SLICES = int(args.cache_slices)
     if args.crop_mm is not None:
         bconfig.CROP_MM = float(args.crop_mm)
-    if bconfig.RULES != bconfig.RULES_NATIVE:
+    if {k: v for k, v in bconfig.RULES.items() if k not in bconfig.RULES_OPT_IN} != bconfig.RULES_NATIVE:
         raise SystemExit(f"RULES {bconfig.RULES} != RULES_NATIVE")
     workers = min(args.workers, 12)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -135,6 +156,11 @@ def main() -> None:
     series_csv = pd.read_csv(Path(bconfig.ROOT) / "train_series.csv")
     plane_map = dict(zip(series_csv["SeriesInstanceUID"], series_csv["Anatomical_Plane"]))
     slot_map = pick_slots(hdr, plane_map)
+    n_fallback = 0
+    if args.plane_fallback is not None:
+        strict = pick_slots(hdr, plane_map, plane_fallback=False)
+        n_fallback = sum(len(slot_map[s]) - len(strict.get(s, {})) for s in slot_map)
+        log(f"plane fallback {args.plane_fallback}: {n_fallback} slot(s) filled beyond the strict picks")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         lat_map = lat_of(hdr, "train ")
@@ -193,6 +219,15 @@ def main() -> None:
         log(f"slice orders from {args.series_cache / 'orders.jsonl'}: {len(slice_order)} series")
     else:
         slice_order = json.loads(args.slice_order.read_text())
+        if args.extra_slice_order is not None:
+            n_extra = 0
+            for ln in args.extra_slice_order.read_text().splitlines():
+                e = json.loads(ln)
+                if e["series_uid"] in slice_order:
+                    raise SystemExit(f"{e['series_uid']} is in both {args.slice_order} and {args.extra_slice_order}")
+                slice_order[e["series_uid"]] = {"files": e["files"], "good": e.get("good", True)}
+                n_extra += 1
+            log(f"{n_extra} extra slice orders from {args.extra_slice_order}")
     table, axes, band, ipp_all, files_all = [], [], [], [], []
     offset = 0
     for i, (r, res) in enumerate(zip(rows, results)):
@@ -247,7 +282,7 @@ def main() -> None:
     # ---------------- acceptance ----------------
     acc: dict = {}
     keys_missing = int((~df["series_uid"].isin(slice_order.keys())).sum())
-    n_expected = 24371 if args.series_cache is not None else 20130
+    n_expected = 24371 if args.series_cache is not None else 20130 + n_fallback
     acc["n_slot_series"] = len(df)
     acc["slot_series_expected"] = n_expected
     acc["slot_series_missing_from_slice_order"] = keys_missing
@@ -292,6 +327,8 @@ def main() -> None:
         "band": list(bconfig.SLICE_BAND), "rules": dict(bconfig.RULES),
         "slots": [s[0] for s in SLOTS], "root": str(bconfig.ROOT),
         "slice_order_source": str(args.slice_order), "seconds": round(time.time() - t0, 1),
+        **({"extra_slice_order_source": str(args.extra_slice_order), "n_plane_fallback": n_fallback}
+           if args.plane_fallback is not None else {}),
         "slices_per_series": {"median": float(df["n_slices"].median()),
                               "p95": float(df["n_slices"].quantile(0.95)),
                               "max": int(df["n_slices"].max())},

@@ -1,0 +1,15 @@
+{
+ "solo": {
+  "tag": "[TAKAHE-X5-K16]",
+  "point": 0.9498322354477522,
+  "lo": 0.9478322354477522,
+  "hi": 0.9518322354477522,
+  "units": 80,
+  "offset_x5_indri": 0.06280036048329452,
+  "head_premium": 0.007000000000000006,
+  "indri_oof_k16": 0.8841996395167054,
+  "takahe_oof_k16": 0.8800318749644577,
+  "msg": "[TAKAHE-X5-K16] takahe x5 (DINOv2-B all-in-one: window-MIL + anchored 3D queries + ROI-grid + ViT-Adapter, regularised, mix labels), ONE k16 view, batch 2, 80 units T4x2. takahe x5 OOF(rank) k6 0.8783 / k16 0.8800 / k22 0.8796 (indri x5 0.8820 / 0.8842 / 0.8845; k16 -0.0042, folds up 1/5 [-0.0040/-0.0085/-0.0068/+0.0017/-0.0035]); CV k6 0.8787+-0.0075; hard k16 0.7263 (-0.0069), typical k16 0.8931 (-0.0046). PRE-REG = OOF k16 0.8800 + indri x5 k16 offset (0.947 - 0.8842 = +0.0628, INDRI-K16-B2 57097024) + all-in-one head premium (takahe f0 +0.0627 - indri f0 +0.0557 = +0.0070; TAKAHE-F0-K16 57367576 / INDRI-F0-K16 57144267) -> point 0.9498, band 0.948-0.952. vs INDRI-K16 0.947, RURU-X5-K16 0.948, MATUKU-X5-K16 0.950."
+ },
+ "journal": "- 2026-10-20 22:26 **PRE-REGISTRATION TAKAHE-X5-K16** (takahe promotion, outputs/smoke_runs/takahe_promotion_chain.sh; read-out models/takahe-cv5/keval_sweep.json, indri reference models/indri-keval/keval_sweep.json). takahe x5 OOF(rank) k6 0.8783 / k16 0.8800 / k22 0.8796 (indri x5 0.8820 / 0.8842 / 0.8845; k16 -0.0042, folds up 1/5 [-0.0040/-0.0085/-0.0068/+0.0017/-0.0035]); CV k6 0.8787+-0.0075; hard k16 0.7263 (-0.0069), typical k16 0.8931 (-0.0046). [TAKAHE-X5-K16] takahe x5, ONE k16 view, batch 2, 80 units T4x2: predicted = OOF k16 0.8800 + indri x5 k16 offset (0.947 - 0.8842 = +0.0628, INDRI-K16-B2 57097024) + all-in-one head premium (takahe f0 +0.0627 - indri f0 +0.0557 = +0.0070; TAKAHE-F0-K16 57367576 / INDRI-F0-K16 57144267) = **0.9498, band 0.948-0.952**. Solo only: no blend weight until this measures takahe's own x5 offset (CLAUDE.md offset rule). Caveat: the head premium is a single-fold difference; ruru's single-fold +0.004 became +0.001 at x5 (memory single-fold-lb-overread), so the lower half of the band is the likelier landing if that shrinkage repeats."
+}

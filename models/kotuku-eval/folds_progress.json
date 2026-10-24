@@ -1,0 +1,14 @@
+{
+ "per_fold": [
+  {
+   "fold": 0,
+   "best_holdout": 0.8839640111449313,
+   "best_epoch": -1,
+   "n_holdout": 881,
+   "eval_only": true,
+   "eval_ckpt": "models/kotuku/fold0/best.pt",
+   "soup_encoder": null,
+   "soup_all": false
+  }
+ ]
+}

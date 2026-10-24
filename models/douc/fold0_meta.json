@@ -1,0 +1,22 @@
+{
+ "params": 91738468,
+ "params_trainable": 69573988,
+ "n_train": 3526,
+ "n_val": 881,
+ "init_loss_expected": 0.6931471805599453,
+ "budget": {
+  "params_total_M": 91.738468,
+  "params_trainable_M": 69.573988,
+  "state_gb": 1.5687956,
+  "act_gb_lo": 3.898882914836162,
+  "act_gb_hi": 5.6983673370682375,
+  "total_gb_lo": 5.467678514836162,
+  "total_gb_hi": 7.267162937068237,
+  "imgs_per_forward": 336.67396615690893,
+  "tokens_per_img": 257,
+  "mb_per_img_scaled": [
+   11.580589254766032,
+   16.925476603119584
+  ]
+ }
+}
