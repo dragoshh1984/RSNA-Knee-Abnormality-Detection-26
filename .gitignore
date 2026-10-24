@@ -15,7 +15,7 @@ __pycache__/
 cache/labels_qwen38_rubric_v1/raw.jsonl
 
 # ---- data (symlink to the 247 GB Kaggle mount) ----
-data
+/data
 
 # ---- heavy artifacts: never in git ----
 cache/*
