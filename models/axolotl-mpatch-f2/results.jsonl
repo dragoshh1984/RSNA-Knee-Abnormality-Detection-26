@@ -1,5 +1,0 @@
-{"variant": "FFILM", "seed": 0, "fold": 2, "val": 0.8165065059948567, "best_epoch": 20, "train": 0.8483304129156397, "val_ablate_b1": 0.5972290324939008, "val_ablate_b2": 0.7531858073298952}
-{"variant": "FFILM", "seed": 1, "fold": 2, "val": 0.8189866908853491, "best_epoch": 25, "train": 0.8504185374141869, "val_ablate_b1": 0.5947951824997145, "val_ablate_b2": 0.762005576895396}
-{"variant": "FFILM", "seed": 2, "fold": 2, "val": 0.8185081607020003, "best_epoch": 29, "train": 0.86191194175766, "val_ablate_b1": 0.5942420290837905, "val_ablate_b2": 0.7504360490141172}
-{"variant": "FFILM", "seed": 3, "fold": 2, "val": 0.8194565720814254, "best_epoch": 35, "train": 0.8694045718356768, "val_ablate_b1": 0.5948029871135662, "val_ablate_b2": 0.7611956817093235}
-{"variant": "FFILM", "seed": 4, "fold": 2, "val": 0.8172866252446406, "best_epoch": 31, "train": 0.8628821452096916, "val_ablate_b1": 0.5950773972227265, "val_ablate_b2": 0.758010711747577}

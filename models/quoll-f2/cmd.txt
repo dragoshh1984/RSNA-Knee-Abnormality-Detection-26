@@ -1,1 +1,0 @@
-scripts/train_lift3d_folds.py --folds 2 --tokens cache/lift3d_tokens_dinob_pca128 --batch 16 --eval-batch 16 --workers 4 --epochs 60 --patience 60 --out models/quoll-f2 --arm quoll --lr 3e-3

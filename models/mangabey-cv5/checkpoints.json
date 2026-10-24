@@ -1,7 +1,0 @@
-{
- "fold0": "models/mangabey/fold0/best.pt",
- "fold1": "models/mangabey-f1/fold1/best.pt",
- "fold2": "models/mangabey-f2/fold2/best.pt",
- "fold3": "models/mangabey-f3/fold3/best.pt",
- "fold4": "models/mangabey-f4/fold4/best.pt"
-}

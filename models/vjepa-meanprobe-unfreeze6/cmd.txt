@@ -1,1 +1,0 @@
-scripts/train_vjepa_folds.py --head meanprobe --unfreeze-last 6 --lr-new 1e-4 --lr-schedule cosine --epochs 20 --batch 8 --folds 0,2 --seed 2026 --patience 8 --out models/vjepa-meanprobe-unfreeze6

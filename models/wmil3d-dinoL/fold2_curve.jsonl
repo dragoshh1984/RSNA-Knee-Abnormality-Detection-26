@@ -1,5 +1,0 @@
-{"epoch": 1, "loss": 0.4928239873141016, "holdout": 0.7190199386145105, "train": 0.7036388151896125, "skipped_steps": 1, "nonfinite_preds": 0}
-{"epoch": 2, "loss": 0.47619964712291357, "holdout": 0.7665095877955648, "train": 0.7517237659621495, "skipped_steps": 0, "nonfinite_preds": 0}
-{"epoch": 3, "loss": 0.4646629610516758, "holdout": 0.7975743603946482, "train": 0.7941723436184146, "skipped_steps": 1, "nonfinite_preds": 0}
-{"epoch": 4, "loss": 0.45847825937896364, "holdout": 0.8089817224473105, "train": 0.8047103312718479, "skipped_steps": 0, "nonfinite_preds": 0}
-{"epoch": 5, "loss": 0.4547571093101815, "holdout": 0.823415904367053, "train": 0.8229767264193911, "skipped_steps": 1, "nonfinite_preds": 0}

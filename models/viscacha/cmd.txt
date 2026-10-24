@@ -1,1 +1,0 @@
-scripts/train_anymc3d_folds.py --backbone vit_small_patch14_dinov2.lvd142m --depth 28 --batch 2 --epochs 100 --patience 10 --folds 0 --out models/viscacha

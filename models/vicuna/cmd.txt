@@ -1,1 +1,0 @@
-scripts/train_lift3d_folds.py --arm kouprey --route --features rawtok --rawtok-dir cache/kouprey_slicetok_raw_s8_single --folds 0 --epochs 60 --patience 12 --batch 16 --eval-batch 16 --workers 6 --lr 3e-3 --ema 0.999 --out models/vicuna

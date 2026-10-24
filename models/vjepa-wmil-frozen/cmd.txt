@@ -1,1 +1,0 @@
-scripts/train_vjepa_folds.py --head wmil --token-cache cache/vjepa_tokens --epochs 40 --batch 16 --folds 0,2 --seed 2026 --patience 8 --out models/vjepa-wmil-frozen

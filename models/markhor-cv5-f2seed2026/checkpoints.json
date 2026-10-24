@@ -1,7 +1,0 @@
-{
- "fold0": "models/markhor/fold0/best.pt",
- "fold1": "models/markhor-f1-s2/fold1/best.pt",
- "fold2": "models/markhor-f2/fold2/best.pt",
- "fold3": "models/markhor-f3-s2/fold3/best.pt",
- "fold4": "models/markhor-f4/fold4/best.pt"
-}

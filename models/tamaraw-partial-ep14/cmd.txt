@@ -1,1 +1,0 @@
-scripts/train_lift3d_folds.py --arm tamaraw --folds 0 --tokens cache/lift3d_tokens_dinob_pca128 --batch 16 --eval-batch 16 --workers 4 --out models/tamaraw
