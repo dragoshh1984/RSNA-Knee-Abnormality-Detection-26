@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kakapo: RSNA Knee Abnormality Detection 2026, solution walkthrough</title>
+<style>
+:root{
+  --film:#E8EDF1; --paper:#F6F8FA; --ink:#131C26; --slate:#4A5968; --rule:#C3CDD6;
+  --fluid:#0B6F82; --fluid-soft:#D3E8EC; --marrow:#9C5410; --marrow-soft:#F1E2CF; --bone:#FFFFFF;
+  --sans:"IBM Plex Sans Condensed","Roboto Condensed","Avenir Next Condensed","DejaVu Sans Condensed","Arial Narrow",sans-serif;
+  --serif:"Source Serif 4","Charter","Iowan Old Style","Noto Serif","DejaVu Serif",Georgia,serif;
+  --code:"JetBrains Mono","DejaVu Sans Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){
+  :root{--film:#0F161D; --paper:#16202A; --ink:#E4EAEF; --slate:#9FB0BF; --rule:#2C3A47;
+    --fluid:#5CC3D6; --fluid-soft:#143842; --marrow:#E2A257; --marrow-soft:#3A2B17; --bone:#1B2732;}
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--film);color:var(--ink);font-family:var(--serif);font-size:17px;line-height:1.62}
+a{color:var(--fluid)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--marrow);outline-offset:2px}
+
+.shell{display:grid;grid-template-columns:15.5rem minmax(0,1fr);max-width:86rem;margin:0 auto}
+nav.toc{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;padding:2.2rem 1.2rem 2rem 1.6rem;border-right:1px solid var(--rule);font-family:var(--sans);font-size:.93rem}
+nav.toc p{margin:0 0 .9rem;font-weight:700;font-size:1.05rem;letter-spacing:.01em}
+nav.toc ol{list-style:none;margin:0;padding:0;counter-reset:s}
+nav.toc li{counter-increment:s;margin:0}
+nav.toc li.part{counter-increment:none}
+nav.toc a{display:grid;grid-template-columns:1.7rem 1fr;padding:.28rem 0;color:var(--slate);text-decoration:none;line-height:1.3}
+nav.toc a::before{content:counter(s);font-variant-numeric:tabular-nums;color:var(--rule)}
+nav.toc a.on{color:var(--ink);font-weight:600}
+nav.toc a.on::before{color:var(--fluid)}
+nav.toc .part{margin:1.1rem 0 .3rem;font-size:.8rem;color:var(--slate);border-top:1px solid var(--rule);padding-top:.7rem}
+
+main{padding:0 clamp(1.2rem,4vw,4rem) 6rem;min-width:0}
+header.top{padding:3.2rem 0 2.2rem;border-bottom:3px solid var(--ink)}
+header.top h1{font-family:var(--sans);font-weight:700;font-size:clamp(2.3rem,5.2vw,4.1rem);line-height:.98;letter-spacing:-.015em;margin:0 0 1.3rem;max-width:24ch}
+header.top .lede{max-width:66ch;font-size:1.12rem;margin:0 0 1.6rem}
+.finals{display:grid;grid-template-columns:repeat(auto-fit,minmax(17rem,1fr));gap:0;border:1px solid var(--ink);background:var(--bone);max-width:60rem}
+.finals div{padding:1rem 1.2rem}
+.finals div+div{border-left:1px solid var(--ink)}
+.finals h3{font-family:var(--sans);margin:0 0 .3rem;font-size:1.05rem}
+.finals p{margin:0;font-size:.93rem;color:var(--slate);line-height:1.45}
+.finals .nums{font-family:var(--sans);font-size:1.5rem;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;margin:.2rem 0 .3rem}
+.finals .nums small{font-size:.8rem;font-weight:400;color:var(--slate)}
+
+section{padding-top:3.2rem}
+h2{font-family:var(--sans);font-weight:700;font-size:1.95rem;line-height:1.08;margin:0 0 1rem;letter-spacing:-.01em;display:grid;grid-template-columns:3rem 1fr;align-items:baseline}
+h2 .n{color:var(--fluid);font-variant-numeric:tabular-nums}
+h3{font-family:var(--sans);font-weight:700;font-size:1.22rem;margin:2rem 0 .5rem}
+p,ul,ol,dl{max-width:70ch}
+li{margin:.25rem 0}
+.plain{font-size:1.1rem;border-left:4px solid var(--fluid);padding:.1rem 0 .1rem 1rem;margin:0 0 1.2rem}
+code,.mono{font-family:var(--code);font-size:.86em}
+code{background:var(--paper);border:1px solid var(--rule);padding:.05em .3em;border-radius:2px}
+.part-break{margin-top:4.5rem;padding:1.3rem 1.5rem;background:var(--ink);color:var(--film);font-family:var(--sans)}
+.part-break b{font-size:1.5rem;display:block;line-height:1.15}
+.part-break span{opacity:.8}
+
+table{border-collapse:collapse;width:100%;max-width:64rem;font-family:var(--sans);font-size:.95rem;margin:1rem 0 1.4rem;background:var(--bone)}
+.wide{overflow-x:auto;max-width:100%}
+caption{caption-side:top;text-align:left;font-family:var(--serif);font-size:.93rem;color:var(--slate);padding:0 0 .45rem;max-width:70ch}
+th,td{text-align:left;vertical-align:top;padding:.42rem .65rem;border-bottom:1px solid var(--rule)}
+thead th{border-bottom:2px solid var(--ink);font-weight:700;white-space:nowrap}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.hl td{background:var(--fluid-soft)}
+td b.up{color:var(--fluid)} td b.dn{color:var(--marrow)}
+
+.note{background:var(--marrow-soft);border-left:4px solid var(--marrow);padding:.7rem 1rem;max-width:70ch;margin:1.2rem 0;font-size:.97rem}
+.def{background:var(--paper);border:1px solid var(--rule);padding:.7rem 1rem;max-width:70ch;margin:1.1rem 0;font-size:.97rem}
+.def b:first-child{font-family:var(--sans)}
+
+figure{margin:1.6rem 0;max-width:64rem}
+figcaption{font-size:.93rem;color:var(--slate);max-width:70ch;margin-top:.6rem}
+.flow{display:grid;grid-template-columns:repeat(6,minmax(8.6rem,1fr));gap:0;overflow-x:auto;border:1px solid var(--ink);background:var(--bone);font-family:var(--sans)}
+.flow>div{padding:.8rem .8rem .9rem;border-right:1px solid var(--rule);position:relative;min-width:8.6rem}
+.flow>div:last-child{border-right:0}
+.flow b{display:block;font-size:1rem;line-height:1.2;margin-bottom:.35rem}
+.flow span{display:block;font-size:.84rem;color:var(--slate);line-height:1.35}
+.flow i{display:block;font-style:normal;font-family:var(--code);font-size:.72rem;color:var(--fluid);margin-top:.5rem;word-break:break-word}
+.flow>div:not(:last-child)::after{content:"";position:absolute;right:-7px;top:1rem;width:12px;height:12px;background:var(--bone);border-top:1px solid var(--ink);border-right:1px solid var(--ink);transform:rotate(45deg);z-index:1}
+
+.arch{display:grid;grid-template-columns:1fr 1fr;gap:0;border:1px solid var(--ink);background:var(--bone);font-family:var(--sans);font-size:.93rem}
+.arch .full{grid-column:1/-1;padding:.8rem 1rem;border-bottom:1px solid var(--ink)}
+.arch .col{padding:.9rem 1rem}
+.arch .col+.col{border-left:1px solid var(--ink)}
+.arch .out{grid-column:1/-1;padding:.8rem 1rem;border-top:1px solid var(--ink);background:var(--fluid-soft)}
+.arch h4{margin:0 0 .5rem;font-size:1.02rem}
+.arch ol{margin:0;padding-left:1.15rem;max-width:none}
+.arch li{margin:.3rem 0;line-height:1.35}
+.arch .sh{font-family:var(--code);font-size:.74rem;color:var(--fluid)}
+
+svg text{font-family:var(--sans);fill:var(--ink)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));gap:1.2rem;max-width:64rem}
+.legend{list-style:none;padding:0;margin:.7rem 0 0;max-width:64rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(17rem,1fr));gap:.1rem 1.4rem;font-family:var(--sans);font-size:.9rem}
+.legend b{display:inline-block;min-width:1.5rem;color:var(--fluid)}
+.legend span{color:var(--slate);font-variant-numeric:tabular-nums}
+.two svg,.chart svg{width:100%;height:auto;background:var(--bone);border:1px solid var(--rule)}
+
+.key{list-style:none;padding:0;margin:1rem 0 0;max-width:64rem;display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;font-family:var(--sans);font-size:.9rem}
+.key li{display:flex;align-items:center;gap:.45rem;margin:0}
+.sw{display:inline-block;width:1.5rem;height:1rem;border:1px solid var(--ink);background:var(--bone)}
+.fz{background:repeating-linear-gradient(135deg,var(--bone) 0 4px,var(--rule) 4px 6px)}
+.sw.ft,.cells .ft{background:var(--fluid-soft)}
+.sw.geo{border-style:dotted;border-width:2px}
+.sw.aux{border:1.5px dashed var(--marrow);background:var(--marrow-soft)}
+.tag{display:inline-block;font-family:var(--sans);font-size:.72rem;font-weight:700;line-height:1;padding:.14rem .34rem;border-radius:2px;vertical-align:middle}
+.tag.z{background:var(--marrow);color:var(--bone)}
+.tag.lr{background:var(--fluid-soft);color:var(--ink);font-weight:400}
+.sheet{margin:2.4rem 0 0;max-width:72rem;border:1px solid var(--ink);background:var(--paper);font-family:var(--sans)}
+.sheet>header{padding:.9rem 1.2rem;border-bottom:1px solid var(--ink);background:var(--ink);color:var(--film)}
+.sheet>header h3{margin:0;font-size:1.6rem;letter-spacing:.01em}
+.sheet>header p{margin:.25rem 0 0;max-width:80ch;font-size:.95rem;opacity:.88;line-height:1.4}
+.sheet-body{display:grid;grid-template-columns:minmax(0,1fr) 17.5rem}
+.sheet-body>.pipe{padding:1.3rem 1.2rem 1.4rem;min-width:0}
+.sheet aside{border-left:1px solid var(--ink);padding:1rem 1.1rem;font-size:.88rem;line-height:1.4;background:var(--bone)}
+.sheet aside h4{margin:1.1rem 0 .35rem;font-size:.95rem}
+.sheet aside h4:first-child{margin-top:0}
+.sheet aside ul{margin:0;padding-left:1rem}
+.sheet aside li{margin:.3rem 0}
+.sheet aside li.auxl{list-style:none;margin-left:-1rem;padding:.15rem .4rem .15rem .55rem;border-left:3px dashed var(--marrow)}
+.sheet aside ul.tight li{margin:.15rem 0}
+.pipe{display:flex;flex-direction:column;min-width:0}
+.pipe>*+*{margin-top:1.25rem;position:relative}
+.pipe>*+*::before{content:"";position:absolute;left:50%;top:-1.25rem;height:1.25rem;border-left:1.5px solid var(--ink)}
+.pipe>*+*::after{content:"";position:absolute;left:50%;top:-.62rem;width:7px;height:7px;margin-left:-3.2px;border-right:1.5px solid var(--ink);border-bottom:1.5px solid var(--ink);transform:rotate(45deg)}
+.pipe>.lbl+*::before,.pipe>.lbl+*::after{display:none}
+.pipe>.lbl+*{margin-top:.35rem}
+.lbl{font-weight:700;font-size:.9rem;color:var(--fluid)}
+.st{background:var(--bone);border:1px solid var(--ink);padding:.5rem .7rem .55rem;font-size:.88rem;line-height:1.38}
+.st>b{font-size:.95rem}
+.st>i{font-style:normal;font-family:var(--code);font-size:.7rem;color:var(--fluid);margin-left:.3rem;white-space:nowrap}
+.st>span{display:block;color:var(--slate);margin-top:.15rem}
+.st.ft{border-left:6px solid var(--fluid)}
+.st.fz{background:repeating-linear-gradient(135deg,var(--bone) 0 4px,var(--rule) 4px 6px)}
+.st.geo{border-style:dotted;border-width:2px}
+.st.aux{border:1.5px dashed var(--marrow);background:var(--marrow-soft)}
+.st.out{background:var(--fluid-soft);border-width:2px}
+.par{display:grid;gap:.9rem;border-top:1.5px solid var(--ink);border-bottom:1.5px solid var(--ink);padding:.8rem 0 .9rem}
+.par.two-b{grid-template-columns:1fr 1fr}.par.two-enc{grid-template-columns:1fr 1.15fr}.par.three-b{grid-template-columns:repeat(3,1fr)}
+.par.inner{border:0;padding:0;gap:.6rem}
+.blocks{display:grid;grid-template-columns:repeat(5,1fr);gap:0;margin:.5rem 0 .45rem;border:1px solid var(--ink)}
+.blocks div{padding:.35rem .4rem;font-size:.76rem;line-height:1.3;color:var(--slate);background:var(--fluid-soft);border-right:1px solid var(--ink)}
+.blocks div:last-child{border-right:0}
+.blocks b{display:block;color:var(--ink);font-size:.82rem}
+.blocks .hot{box-shadow:inset 0 -4px 0 var(--marrow)}.blocks .hot em{color:var(--marrow);font-style:normal;font-weight:700}
+.blocks .off{background:var(--paper);opacity:.6}
+.cells{display:grid;grid-template-columns:repeat(12,1fr);margin:1.1rem 0 1rem;border:1px solid var(--ink)}
+.cells div{position:relative;text-align:center;font-size:.78rem;padding:.3rem 0;border-right:1px solid var(--ink);font-variant-numeric:tabular-nums}
+.cells div:last-child{border-right:0}
+.cells .inj::before{content:"▼";position:absolute;top:-1rem;left:0;right:0;font-size:.62rem;color:var(--marrow)}
+.cells .ext::after{content:"▲";position:absolute;bottom:-1rem;left:0;right:0;font-size:.62rem;color:var(--fluid)}
+.mk.i{color:var(--marrow)}.mk.e{color:var(--fluid)}
+@media (max-width:70rem){.sheet-body{grid-template-columns:1fr}.sheet aside{border-left:0;border-top:1px solid var(--ink)}}
+@media (max-width:46rem){.par.two-b,.par.two-enc,.par.three-b{grid-template-columns:1fr}.blocks{grid-template-columns:1fr 1fr}}
+.kv{display:grid;grid-template-columns:minmax(9rem,15rem) 1fr;max-width:64rem;font-family:var(--sans);font-size:.95rem;background:var(--bone);border-top:2px solid var(--ink);margin:1rem 0 1.4rem}
+.kv dt,.kv dd{margin:0;padding:.42rem .65rem;border-bottom:1px solid var(--rule)}
+.kv dt{font-weight:700}
+@media (max-width:60rem){
+  .shell{grid-template-columns:1fr}
+  nav.toc{position:static;height:auto;border-right:0;border-bottom:1px solid var(--rule)}
+  .arch{grid-template-columns:1fr}.arch .col+.col{border-left:0;border-top:1px solid var(--ink)}
+  .finals div+div{border-left:0;border-top:1px solid var(--ink)}
+  .kv{grid-template-columns:1fr}.kv dt{border-bottom:0;padding-bottom:0}
+  h2{grid-template-columns:2.3rem 1fr}
+}
+</style>
+</head>
+<body>
+<div class="shell">
+<nav class="toc" aria-label="Contents">
+  <p>Kakapo walkthrough</p>
+  <ol>
+    <li><a href="#task">Task and evaluation contract</a></li>
+    <li><a href="#data">Data preparation</a></li>
+    <li><a href="#input">Input construction</a></li>
+    <li><a href="#model">The core model</a></li>
+    <li><a href="#systems">The four models, drawn</a></li>
+    <li><a href="#train">Training regime</a></li>
+    <li><a href="#cv">Cross-validation protocol</a></li>
+    <li><a href="#infer">Inference and submission</a></li>
+    <li class="part" aria-hidden="true">Refinements</li>
+    <li><a href="#ladder">Ablation ladder</a></li>
+    <li><a href="#tricks">Each refinement in detail</a></li>
+    <li><a href="#blend">The four-system blend</a></li>
+    <li><a href="#variants">Other variations explored</a></li>
+    <li><a href="#transfer">Local, public, private</a></li>
+  </ol>
+</nav>
+
+<main>
+<header class="top">
+  <h1>Twelve knee findings from multi-series MRI, read by one shared 2.5D encoder and twelve anatomically anchored queries</h1>
+  <p class="lede">A walkthrough of team Kakapo's final solution to RSNA Knee Abnormality Detection 2026. Sections 1 to 8 describe the core system with nothing optional in it: how a DICOM study becomes a tensor, the encoder and its readouts, a diagram of each of the four final networks, the optimisation recipe and the validation protocol. Sections 9 to 13 then cover every refinement layered on top, with its measured effect on 5-fold cross-validation and on the leaderboard.</p>
+  <div class="finals">
+    <div>
+      <h3>Single system: MATUKU ×5</h3>
+      <div class="nums">0.950 <small>public</small> &nbsp; 0.933 <small>private</small></div>
+      <p>CoAtNet-RMLP-2 at 384 px with anchored 3D finding queries. Five fold models, one 16-window view. Local 5-fold CV 0.8823 ± 0.0090.</p>
+    </div>
+    <div>
+      <h3>Blend: TAKAHE-QUAD</h3>
+      <div class="nums">0.952 <small>public</small> &nbsp; 0.939 <small>private</small></div>
+      <p>Weighted rank mean of four systems (20 fold models): matuku 0.45, potto 0.25, takahe 0.15, galago 0.15. Local blend OOF 0.8892.</p>
+    </div>
+  </div>
+</header>
+
+<!-- ============================================================ 1 -->
+<section id="task">
+<h2><span class="n">1</span>Task and evaluation contract</h2>
+<p class="plain">Each knee MRI study needs twelve probabilities. Only the ordering of those probabilities across studies is scored. Nearly all of our training labels were derived from report text, whereas the leaderboard is scored against radiologists reading the images, so local scores and leaderboard scores sit on different scales.</p>
+
+<dl class="kv">
+  <dt>Input</dt><dd>A study: several DICOM series (median 30 slices each, tail to a few hundred) across sagittal, coronal and axial planes with mixed contrasts, vendors, resolutions and transfer syntaxes.</dd>
+  <dt>Output</dt><dd>12 probabilities per study: ACL, MCL, medial and lateral meniscus, medial, lateral and patellofemoral OA, effusion, synovitis, Baker's cyst, contusion, fracture.</dd>
+  <dt>Metric</dt><dd>Macro-averaged ROC AUC over the 12 findings on a hidden test set of about 1,300 studies.</dd>
+  <dt>Training corpus</dt><dd>4,407 studies. Every study has a free-text radiology report (several languages); only a small subset carries the 12 radiologist labels ("gold").</dd>
+  <dt>Constraint</dt><dd>Code competition: the notebook reruns offline on the hidden test set within 9 hours on Kaggle GPUs. Report text is absent at test time, so it may supervise but never be an inference input.</dd>
+</dl>
+
+<div class="def"><b>ROC AUC.</b> The probability that a randomly chosen positive study receives a higher score than a randomly chosen negative one. It depends only on rank order, so any monotone rescaling of the predictions leaves it unchanged. It is blind to calibration, which is why we can average ranks instead of probabilities when ensembling. "Macro" means the AUC is computed per finding and the twelve values are averaged with equal weight.</div>
+
+<h3>Supervision</h3>
+<p>Targets are soft values in [0, 1]. For the gold subset they are the radiologist's binary labels. For every other study they come from a report-derived label table whose cells are graded (absent, possible, mild, definite and so on, mapped to probabilities), each with a per-cell confidence. The final systems train on the per-cell mean of two such tables (<a href="#t-mix">section 10</a>), giving targets between 0.04 and 0.97.</p>
+
+<h3>The real metric versus the local proxy</h3>
+<p>Local validation scores agreement with report-derived labels; the leaderboard scores agreement with image reads. The leaderboard ran consistently higher than local CV, by an <em>offset</em> that we tracked on every submission:</p>
+<div class="wide"><table>
+<caption>Offset = public LB minus the system's own 5-fold OOF AUC. It is a property of the model family, which makes cross-family ranking on local CV unreliable.</caption>
+<thead><tr><th>Family</th><th class="num">Offset</th><th>Measured on</th></tr></thead>
+<tbody>
+<tr><td>Public baseline kernel family</td><td class="num">+0.042 to +0.052</td><td>V0, 5-system blend</td></tr>
+<tr><td>DINOv2, pooled CLS readout + anchored queries</td><td class="num">+0.063 to +0.070</td><td>bharal, zorse, dorcopsis, huemul, indri</td></tr>
+<tr><td>CoAtNet + anchored queries</td><td class="num">+0.066 to +0.069</td><td>loris, matuku</td></tr>
+<tr><td>DINOv2, window-MIL readout</td><td class="num">+0.071 to +0.079</td><td>wmil, phascogale, potto, galago</td></tr>
+<tr><td>Frozen tokens routed into anatomical ROI crops</td><td class="num">+0.081</td><td>mangabey</td></tr>
+</tbody></table></div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section id="data">
+<h2><span class="n">2</span>Data preparation</h2>
+<p class="plain">We turn every study into a fixed grid of six "slots", one per plane and contrast combination, each holding 24 physically ordered slices at 336 × 336 pixels covering the same physical extent. This is decoded once and stored on disk; training never touches DICOM again.</p>
+
+<figure>
+<div class="flow">
+  <div><b>Header pass</b><span>Read tags of every series without pixels. Recover fat suppression and weighting.</span><i>86 allowlisted tags</i></div>
+  <div><b>Slot assignment</b><span>One series per slot per study; ties to the thickest stack. Missing slots stay empty.</span><i>6 slots + presence mask</i></div>
+  <div><b>Slice ordering</b><span>Sort by position projected on the slice normal, not by file name.</span><i>k = IPP · (r<sub>x</sub> × r<sub>y</sub>)</i></div>
+  <div><b>Sampling</b><span>24 slices spread evenly across the central 20 to 80 % of the stack.</span><i>24 slices / slot</i></div>
+  <div><b>Pixel normalisation</b><span>130 mm centre crop, 1st to 99th percentile window per series, bilinear resize.</span><i>336 × 336 uint8</i></div>
+  <div><b>Laterality</b><span>Right knees mapped to a left-knee convention.</span><i>4407 × 6 × 24 × 336 × 336</i></div>
+</div>
+<figcaption>The offline cache pipeline (<code>dualstage.cache_memmap</code> on top of <code>rsna_baseline.data</code>). The result is a 66.7 GB <code>np.memmap</code> shared by all folds and runs through the page cache.</figcaption>
+</figure>
+
+<h3>Recovering what a series is</h3>
+<p>The competition supplies plane, a fluid-sensitive flag and a fat-suppression flag per series. We recover the pulse-sequence weighting from the header as well: series description and sequence name are matched against T1, T2, PD and fat-saturation patterns, <code>ScanOptions</code> is matched as exact tokens (a substring match on "SAT" fires on GE's spatial saturation), and where text is uninformative the weighting falls back to physics: TR &lt; 800 ms is T1, TE &gt; 60 ms is T2, otherwise PD.</p>
+
+<h3>The six slots</h3>
+<div class="wide"><table>
+<thead><tr><th>Slot</th><th>Plane</th><th>Fluid-sensitive</th><th>Fat-suppressed</th><th>Typical use</th></tr></thead>
+<tbody>
+<tr><td>SAG_FLUID_FS</td><td>Sagittal</td><td>yes</td><td>yes</td><td>cruciates, effusion, Baker's, patellofemoral</td></tr>
+<tr><td>COR_FLUID_FS</td><td>Coronal</td><td>yes</td><td>yes</td><td>collaterals, menisci, compartment OA, marrow</td></tr>
+<tr><td>AX_FLUID_FS</td><td>Axial</td><td>yes</td><td>yes</td><td>patellofemoral joint, effusion, Baker's</td></tr>
+<tr><td>SAG_FLUID_NOFS</td><td>Sagittal</td><td>yes</td><td>no</td><td>menisci, ligament morphology</td></tr>
+<tr><td>COR_T1</td><td>Coronal</td><td>no</td><td>no</td><td>fracture lines, marrow, anatomy</td></tr>
+<tr><td>SAG_T1</td><td>Sagittal</td><td>no</td><td>no</td><td>anatomy, marrow</td></tr>
+</tbody></table></div>
+<p>A slot with no matching series stays empty and is masked out; it is never filled from a neighbouring contrast. Relaxing that rule would have put one series into two slots for 2,383 of the 4,407 studies and left 56 % of T1 slots holding PD or T2 images, so the presence mask would assert acquisitions that never happened. Across the corpus the cache holds 20,130 slot-images; the scarcest slot is present in 1,871 studies.</p>
+
+<h3>Slice order from geometry</h3>
+<p>DICOM file names here are SOP Instance UIDs, assigned arbitrarily: the rank correlation between file-name order and physical position measured 0.009. Each slice is instead keyed by its position along the slice normal, <code>k = ImagePositionPatient · (row_dir × col_dir)</code>, with <code>InstanceNumber</code> as a fallback. Without this, the three channels of a 2.5D input would be three unrelated slices.</p>
+
+<h3>Sampling, cropping, intensity</h3>
+<ul>
+  <li><b>Slice band.</b> 24 indices are spread linearly over the central 20 to 80 % of the ordered stack; the outermost slices are mostly soft tissue outside the joint. Short series repeat the last index, and the number of distinct slices per slot is stored so later sampling never draws duplicates (about 70 % of slot-images are padded this way).</li>
+  <li><b>Constant physical extent.</b> Pixel spacing varies 3.4-fold across the corpus. A centred 130 mm square is cropped before resizing; 130 mm is below the field of view of 99.6 % of series and still contains the joint. At 336 px this gives a 0.39 mm pixel pitch.</li>
+  <li><b>Intensity.</b> MR intensity has no absolute scale. After rescale slope and intercept, each series is windowed to its own 1st to 99th percentile and stored as uint8.</li>
+  <li><b>Decode failures.</b> An unreadable slice is filled from the nearest decoded neighbour; a series where nothing decodes is marked absent.</li>
+</ul>
+
+<h3>Laterality normalisation</h3>
+<p>Left and right knees are mirror images, and five of the twelve findings are side-defined (medial versus lateral). All knees are mapped to a left-knee convention. The <code>Laterality</code> tag is missing on half the studies, so side is taken from geometry: the patient coordinate system has +x toward the patient's left, and the median x of the image centres over a study's series gives the side (97 % agreement with the tag where both exist; studies within 20 mm of the midline are left unresolved). Coronal and axial images of right knees are flipped horizontally; sagittal stacks have their slice order reversed, since a sagittal series is mirrored along its through-plane axis.</p>
+
+<h3>Side tables built alongside the pixels</h3>
+<ul>
+  <li><b>Acquisition metadata</b> per slot: TR, TE, pixel spacing and slice count (<code>scripts/extract_slot_meta.py</code>), log-scaled and standardised over present slots.</li>
+  <li><b>Geometry manifest</b> (<code>scripts/lift3d_manifest.py</code>): per series, the origin, direction cosines, spacing and crop needed to place any pixel in patient millimetres. This feeds the anchored queries of section 4.</li>
+</ul>
+</section>
+
+<!-- ============================================================ 3 -->
+<section id="input">
+<h2><span class="n">3</span>Input construction</h2>
+<p class="plain">The network never sees a volume. It sees a bag of "triplets": three adjacent slices stacked as the RGB channels of one image, so a pretrained 2D encoder receives exactly the input shape it was trained on while still seeing a little through-plane context.</p>
+
+<dl class="kv">
+  <dt>Tensor per batch</dt><dd><span class="mono">(B, 6, K, 3, 336, 336)</span> uint8 plus a presence mask <span class="mono">(B, 6)</span> and metadata <span class="mono">(B, 6, 4)</span>. B = 4 studies.</dd>
+  <dt>Triplet centres</dt><dd>K centres spread linearly over the distinct cached slices of each slot, <span class="mono">[1, n_distinct − 2]</span>. Each triplet is the centre slice and its two neighbours.</dd>
+  <dt>K at training</dt><dd>4 triplets per slot, each centre jittered independently (±1 slice in the core recipe). The subsample doubles as slice augmentation.</dd>
+  <dt>K at evaluation</dt><dd>6 for checkpoint selection (deterministic spread); 16 for the shipped predictions (<a href="#t-k16">section 10</a>).</dd>
+  <dt>Normalisation</dt><dd>Divide by 255, then ImageNet mean and standard deviation, because both encoders were pretrained that way.</dd>
+  <dt>Encoder resolution</dt><dd>DINOv2 (patch 14) takes 336 px directly, giving 24 × 24 tokens. CoAtNet is tapped at stride 16, so the cached 336 px image is resized bilinearly to 384 px to obtain the same 24 × 24 grid, each token covering the same tissue.</dd>
+</dl>
+
+<h3>Augmentation</h3>
+<ul>
+  <li><b>Rigid jitter per slot-image:</b> rotation ±8°, zoom-in up to 8 %, translation ±5 %, intensity scaling ±10 %. Zoom is inward only because border padding would otherwise fabricate tissue at the edge of the crop, where the popliteal fossa lies.</li>
+  <li><b>No flips.</b> A horizontal flip would undo the laterality normalisation; a vertical flip produces a knee no scanner acquires.</li>
+  <li><b>Slot dropout:</b> each present slot is dropped with probability 0.2 (never emptying a bag), so the model meets the missing-sequence bags it will meet at test time.</li>
+</ul>
+<p>The affine parameters are recorded per image so that every token's 3D position can be recomputed after augmentation (the queries in section 4 need it).</p>
+</section>
+
+<!-- ============================================================ 4 -->
+<section id="model">
+<h2><span class="n">4</span>The core model</h2>
+<p class="plain">One shared image encoder turns every triplet into a 24 × 24 grid of feature tokens. Two readouts consume those tokens: a pooled readout that summarises each series and averages over series, and twelve learned queries, one per finding, that each look at a specific 3D location in the knee across all series at once. Their logits are added.</p>
+
+<figure>
+<div class="arch">
+  <div class="full"><h4>Shared encoder (all slots, all triplets, one set of weights)</h4>
+    Present slot-images are gathered into one batch of N·K triplets and encoded together. Output: patch tokens <span class="sh">(N·K, 576, d)</span>, with d = 768 for DINOv2-B and 512 for CoAtNet-RMLP-2 at stride 16. N = number of present series in the batch.</div>
+  <div class="col"><h4>Readout A: pooled study vector</h4>
+    <ol>
+      <li>One vector per triplet: the CLS token (ViT) or the mean of the tokens (CNN). <span class="sh">(N, K, d)</span></li>
+      <li>Gated attention pooling over the K triplets (Ilse et al.): <span class="mono">a = w·(tanh(Vf) ⊙ σ(Uf))</span>, softmax over K. <span class="sh">(N, d)</span></li>
+      <li>LayerNorm, Linear to 256, GELU; add a learned slot embedding and an MLP of the acquisition metadata (4 → 64 → 256). <span class="sh">(B, 6, 256)</span></li>
+      <li>Masked mean over present slots, dropout 0.2, Linear 256 → 12. <span class="sh">(B, 12)</span></li>
+    </ol></div>
+  <div class="col"><h4>Readout B: anchored 3D finding queries</h4>
+    <ol>
+      <li>Project every patch token to 256-d; add the slot embedding to the keys. A study contributes up to 6 · K · 576 tokens.</li>
+      <li>12 learned query vectors, 4-head cross-attention over all tokens of the study.</li>
+      <li>Each query q has a learned anchor <span class="mono">a<sub>q</sub></span> (mm) and radius <span class="mono">σ<sub>q</sub></span>; the attention logit of a token at position p gets the bias <span class="mono">−‖p − a<sub>q</sub>‖² / 2σ<sub>q</sub>²</span>.</li>
+      <li>Output projection + residual query, LayerNorm, then a per-finding linear read. <span class="sh">(B, 12)</span></li>
+    </ol></div>
+  <div class="out"><b>Study logits</b> = readout A + α · readout B, with α a learned scalar initialised at 0, so training starts from the pooled model exactly and the queries must earn their contribution.</div>
+</div>
+<figcaption>Core architecture (<code>dualstage.v2model.StudyNetV2</code> and <code>dualstage.queries.LabelQueries</code>). The query block adds about 305 k parameters.</figcaption>
+</figure>
+
+<h3>Why one shared encoder on triplets</h3>
+<p>An earlier design tiled the pretrained first convolution to accept 12 slices and trained six separate stems. That breaks the pretrained input distribution at layer one, and each stem sees only its own slot's data. One shared, unmodified encoder on 3-channel input keeps the pretrained distribution and receives gradient from all 20,130 slot-images. Slot identity is then a 6 × 256 embedding instead of six sets of weights, and acquisition physics (TR, TE, spacing, slice count) enters as a small MLP, information the model otherwise has no access to after intensity normalisation.</p>
+
+<h3>The encoders</h3>
+<div class="wide"><table>
+<thead><tr><th>Encoder</th><th>Pretraining</th><th>Tokens</th><th>What is trained</th><th>Encoder lr</th></tr></thead>
+<tbody>
+<tr><td>DINOv2 ViT-B/14 (<span class="mono">vit_base_patch14_dinov2.lvd142m</span>)</td><td>self-supervised, LVD-142M</td><td>24 × 24 at 336 px, 768-d</td><td>last 6 of 12 blocks + final norm (9 in the anchored-query line)</td><td>8e-6</td></tr>
+<tr><td>CoAtNet-RMLP-2 (<span class="mono">coatnet_rmlp_2_rw_384.sw_in12k_ft_in1k</span>)</td><td>supervised, ImageNet-12k then 1k</td><td>24 × 24 at 384 px (stride-16 stage), 512-d</td><td>everything (full fine-tune, gradient checkpointing)</td><td>3e-5</td></tr>
+</tbody></table></div>
+<p>The partial-unfreeze regime matters for the ViT: full fine-tuning runs reached train AUC 0.89 to 0.95 against validation 0.75 to 0.78, i.e. the pretrained representation was being overwritten on 4,407 studies. The convolution-attention hybrid tolerates, and needs, full fine-tuning at a higher rate.</p>
+
+<h3>Where a token is in the knee</h3>
+<p>The anchored queries need the 3D position of every token. It is computed, not learned: DICOM headers give each slice's origin, row and column directions and pixel spacing, so the centre of token (i, j) of the middle slice of a triplet maps to patient millimetres after accounting for the 130 mm crop, the resize and the recorded augmentation affine. Positions are then expressed in a <em>canonical knee frame</em>:</p>
+<ul>
+  <li>axes taken from the highest-priority present series, matched to patient left-right, anterior-posterior and head-foot;</li>
+  <li>origin at the mean crop centre over the study's series, which lands close to the joint centre;</li>
+  <li>right knees mirrored, so +U is always lateral, −U medial, +V posterior, +W superior (femur side).</li>
+</ul>
+<p>Header pose registers the planes of one study to about 2 mm, with no image registration.</p>
+
+<figure>
+<div class="two">
+  <svg id="anc-cor" viewBox="0 0 440 400" role="img" aria-label="Initial query anchors, coronal view"></svg>
+  <svg id="anc-ax" viewBox="0 0 440 400" role="img" aria-label="Initial query anchors, axial view"></svg>
+</div>
+<ol id="anc-legend" class="legend"></ol>
+<figcaption>Initial anchor positions and radii of the twelve finding queries in the canonical left-knee frame (U, V, W), drawn to scale; solid circles are focal radii, dashed circles diffuse radii. Focal findings start with σ = 15 mm, diffuse ones (effusion, synovitis, contusion, fracture) with σ = 40 mm. Positions were written from the organisers' anatomical description of each finding; both position and radius are trainable. Tokens without usable geometry receive the least favourable bias in their study, so they can never be preferred for lacking a coordinate.</figcaption>
+</figure>
+
+<div class="def"><b>Is the geometry doing the work?</b> Two controls on the first anchored model (DINOv2, fold 0). Permuting token coordinates within each study at evaluation time, with no retraining, cost −0.022 to −0.029 AUC. And the learned radii stayed tight for ACL, MCL, OA, menisci and Baker's cyst while remaining wide for effusion, synovitis and marrow findings, matching the focal/diffuse prior.</div>
+</section>
+
+<!-- ============================================================ 5 -->
+<section id="systems">
+<h2><span class="n">5</span>The four models in the blend, drawn</h2>
+<p class="plain">The final blend contains four networks. All four read the same cached triplets and are trained with the same recipe; they differ in the encoder and in how the 24 × 24 token grids are turned into twelve logits. Each diagram below follows one batch from pixels to logits, top to bottom.</p>
+<p>Notation: B studies per batch, N present series in the batch, K triplets per series (4 in training, 6 or 16 at evaluation), 576 tokens per image. Several components shown here (EMA, series adapters, slice jitter, subset distillation, ViT-Adapter, ROI-grid head) are refinements explained in <a href="#tricks">section 10</a>; the diagrams show where each one sits.</p>
+
+<ul class="key" aria-label="Diagram legend">
+  <li><span class="sw fz"></span>pretrained, frozen</li>
+  <li><span class="sw ft"></span>pretrained, fine-tuned</li>
+  <li><span class="sw new"></span>new module, trained from scratch</li>
+  <li><span class="sw geo"></span>computed from DICOM headers, no weights</li>
+  <li><span class="sw aux"></span>training only</li>
+  <li><span class="tag z">0</span>zero-initialised, so the model starts as its parent</li>
+</ul>
+
+<!-- ======================= MATUKU ======================= -->
+<article class="sheet" id="d-matuku">
+<header><h3>matuku</h3><p>CoAtNet-RMLP-2 with a pooled readout and anchored 3D finding queries. Blend weight 0.45, evaluated at K = 16. 5-fold CV 0.8823 ± 0.0090; solo 0.950 public, 0.933 private.</p></header>
+<div class="sheet-body">
+<div class="pipe">
+  <div class="st"><b>Cached triplets</b> <i>(B, 6, K, 3, 336, 336) uint8</i><span>gather present series → N·K images; ÷255; bilinear resize 336 → 384; ImageNet normalisation. Each image carries a tag pair (plane, contrast) derived from its slot.</span></div>
+  <div class="st ft enc"><b>CoAtNet-RMLP-2</b> <span class="tag lr">all weights trained, lr 3e-5, gradient checkpointing</span>
+    <div class="blocks">
+      <div><b>Stem</b>2 convs<br>stride 2<br>128 ch</div>
+      <div><b>Stage 0</b>MBConv × 2<br>stride 4<br>128 ch</div>
+      <div><b>Stage 1</b>MBConv × 6<br>stride 8<br>256 ch</div>
+      <div class="hot"><b>Stage 2</b>rel-pos Transformer × 14<br>stride 16<br>512 ch<br><em>+ series adapters</em></div>
+      <div class="off"><b>Stage 3</b>stride 32<br>not run</div>
+    </div>
+    <span><b>Series adapters</b> on all 56 token-wise layers of stage 2 (qkv, proj, fc1, fc2 as 1 × 1 convs): <span class="mono">W x + (α/√r)·(B<sub>plane</sub> + B<sub>contrast</sub>)·A x</span>, rank 8, α 16. Shared A at lr 1e-5; three plane and three contrast B matrices at lr 1.6e-4 <span class="tag z">0</span>.</span></div>
+  <div class="st"><b>Patch tokens</b> <i>(N·K, 576, 512)</i><span>the stride-16 feature map, flattened to a 24 × 24 token grid per image</span></div>
+  <div class="par two-b">
+    <div class="pipe">
+      <div class="lbl">Readout A: pooled</div>
+      <div class="st new"><b>Token mean</b> <i>(N, K, 512)</i><span>one vector per triplet</span></div>
+      <div class="st new"><b>Gated attention over K triplets</b> <i>(N, 512)</i><span>a<sub>k</sub> = softmax<sub>k</sub> w·(tanh(V f<sub>k</sub>) ⊙ σ(U f<sub>k</sub>)), hidden 128</span></div>
+      <div class="st new"><b>Series token</b> <i>(B, 6, 256)</i><span>LayerNorm → Linear 512 → 256 → GELU<br>+ slot embedding (6 × 256)<br>+ MLP(TR, TE, spacing, n slices): 4 → 64 → 256</span></div>
+      <div class="st new"><b>Study vector and head</b> <i>(B, 12)</i><span>masked mean over present slots → dropout 0.2 → Linear 256 → 12</span></div>
+    </div>
+    <div class="pipe">
+      <div class="lbl">Readout B: anchored queries</div>
+      <div class="st geo"><b>Token positions</b> <i>(N·K·576, 3) mm</i><span>slice pose + crop + resize + recorded augmentation affine → canonical left-knee frame (U, V, W)</span></div>
+      <div class="st new"><b>Keys and values</b> <i>(B, ≤ 6·K·576, 256)</i><span>LayerNorm → Linear 512 → 256; keys + slot embedding. Up to 13,824 tokens per study at K = 4 and 55,296 at K = 16.</span></div>
+      <div class="st new"><b>12 finding queries, 4-head cross-attention</b><span>logit(q, token) = q·k / √d<sub>h</sub> − ‖p − a<sub>q</sub>‖² / 2σ<sub>q</sub>²<br>anchors a<sub>q</sub> and radii σ<sub>q</sub> learned (initial 15 mm focal, 40 mm diffuse); fp32</span></div>
+      <div class="st new"><b>Per-finding read</b> <i>(B, 12)</i><span>LayerNorm(O·out + q) → one linear read per finding</span></div>
+    </div>
+  </div>
+  <div class="st out"><b>Study logits</b> <i>(B, 12)</i><span>z = A + α · B, with α a learned scalar <span class="tag z">0</span> (fold 0: α = 0.088 at epoch 32)</span></div>
+</div>
+<aside>
+  <h4>Training signal</h4>
+  <ul>
+    <li>Weighted soft-target BCE on z; mixed label table.</li>
+    <li class="auxl">Weight EMA 0.999; live and EMA both scored each epoch, the better kept.</li>
+    <li class="auxl">Slice jitter ±3 on triplet centres; rigid jitter; slot dropout 0.2.</li>
+    <li>lr: encoder 3e-5, adapters 1e-5 / 1.6e-4, readouts 1e-3. No weight decay on anchors, radii, embeddings.</li>
+  </ul>
+  <h4>Outcome</h4>
+  <ul>
+    <li>Best epochs 22 / 18 / 21 / 20 / 20, stop near 30.</li>
+    <li>OOF by evaluation K: 0.8820 (6), 0.8837 (16), 0.8839 (22).</li>
+    <li>Hard cohort 0.730, typical 0.896.</li>
+    <li>32 h for five folds.</li>
+  </ul>
+</aside>
+</div>
+</article>
+
+<!-- ======================= TAKAHE ======================= -->
+<article class="sheet" id="d-takahe">
+<header><h3>takahe</h3><p>DINOv2-B with every readout at once: window-MIL as the base, anchored queries and an ROI-grid head added on top, and a ViT-Adapter side branch in the encoder. Blend weight 0.15, K = 6. 5-fold CV 0.8787 ± 0.0075; solo 0.949 public at K = 16.</p></header>
+<div class="sheet-body">
+<div class="pipe">
+  <div class="st"><b>Cached triplets</b> <i>(B, 6, K, 3, 336, 336) uint8</i><span>gather present series → N·K images; ÷255; ImageNet normalisation; no resize (patch 14 × 24 = 336)</span></div>
+  <div class="par two-enc">
+    <div class="pipe">
+      <div class="lbl">Encoder: DINOv2 ViT-B/14</div>
+      <div class="st fz"><b>Patch embedding + position</b> <i>(N·K, 1 + 576, 768)</i></div>
+      <div class="st enc"><b>12 transformer blocks</b>
+        <div class="cells">
+          <div class="fz inj">0</div><div class="fz">1</div><div class="fz ext">2</div><div class="fz inj">3</div><div class="fz">4</div><div class="fz ext">5</div>
+          <div class="ft inj">6</div><div class="ft">7</div><div class="ft ext">8</div><div class="ft inj">9</div><div class="ft">10</div><div class="ft">11</div>
+        </div>
+        <span>Blocks 0–5 frozen; blocks 6–11 and the final norm fine-tuned at lr 8e-6. <b class="mk i">▼</b> adapter injects before the block. <b class="mk e">▲</b> adapter extracts after the block.</span></div>
+    </div>
+    <div class="pipe">
+      <div class="lbl">ViT-Adapter side branch, lr 1e-5</div>
+      <div class="st new"><b>Spatial prior module</b> <i>c: (N·K, 576, 256)</i><span>four stride-2 3 × 3 conv + GroupNorm stages (32, 64, 128, 256 ch). The 1/8 map is folded into the token grid by space-to-depth, the 1/16 map resized to it; a 1 × 1 conv fuses both.</span></div>
+      <div class="st new"><b>Injector</b> before blocks 0, 3, 6, 9<span>patch += γ · Attn<sub>3×3</sub>(q = LN(patch), kv = LN(c)); γ per channel <span class="tag z">0</span>. 8 heads, each token attends only to its 3 × 3 neighbourhood on the aligned map.</span></div>
+      <div class="st new"><b>Extractor</b> after blocks 2, 5, 8<span>c += Attn<sub>3×3</sub>(q = LN(c), kv = LN(patch)); c += ConvFFN(LN(c))</span></div>
+    </div>
+  </div>
+  <div class="st"><b>Patch tokens</b> <i>(N·K, 576, 768)</i><span>after the final LayerNorm; the CLS token is not used</span></div>
+  <div class="par three-b">
+    <div class="pipe">
+      <div class="lbl">Head 1: window-MIL (base)</div>
+      <div class="st new"><b>Window features</b> <i>(N, K·576, 256)</i><span>LayerNorm → Linear 768 → 256 → GELU + slot embedding + metadata MLP; dropout 0.2</span></div>
+      <div class="st new"><b>Window scorer</b> <i>(N, K·576, 12)</i><span>MLP 256 → 256 → 12 on every window</span></div>
+      <div class="st new"><b>Top-32 mean of probabilities</b> <i>(B, 6, 12)</i><span>per series, over all its windows (2,304 in training, 3,456 at K = 6); fp32</span></div>
+      <div class="st new"><b>Max over present series</b> <i>(B, 12)</i><span>then back to logit space</span></div>
+    </div>
+    <div class="pipe">
+      <div class="lbl">Head 2: anchored queries</div>
+      <div class="st geo"><b>Token positions</b> <i>mm, knee frame</i><span>shared with head 3</span></div>
+      <div class="st new"><b>Keys and values</b> <i>(B, ≤ 6·K·576, 256)</i><span>LayerNorm → Linear 768 → 256; keys + slot embedding</span></div>
+      <div class="st new"><b>12 queries, 4 heads, distance bias</b><span>− ‖p − a<sub>q</sub>‖² / 2σ<sub>q</sub>² added to the attention logits</span></div>
+      <div class="st new"><b>Per-finding read</b> <i>(B, 12)</i></div>
+    </div>
+    <div class="pipe">
+      <div class="lbl">Head 3: ROI grid</div>
+      <div class="st new"><b>Scatter tokens into 8 regions</b> <i>(B·8, 257, 8, 8, 8)</i><span>projected tokens + slot embedding are averaged per voxel by 3D position; a coverage channel marks filled voxels</span></div>
+      <div class="st new"><b>Shared 3D CNN</b> <i>(B, 8, 256)</i><span>1×1×1 conv 257 → 64, 2 residual blocks, downsample to 128, 2 residual blocks, GroupNorm, GELU; mean ‖ max pooling</span></div>
+      <div class="st new"><b>Routed read</b> <i>(B, 12)</i><span>per finding: [own region ‖ whole joint ‖ region embedding 32] → Linear 544 → 128 → 1; last layer <span class="tag z">0</span></span></div>
+    </div>
+  </div>
+  <div class="st out"><b>Study logits</b> <i>(B, 12)</i><span>z = head 1 + α · head 2 + head 3. α learned <span class="tag z">0</span>; the ROI head's mixing weight is fixed at 1 because its last layer starts at zero.</span></div>
+</div>
+<aside>
+  <h4>ROI table (centre, cube side)</h4>
+  <ul class="tight">
+    <li>medial (−22, 0, −2.5), 56 mm: medial meniscus, medial OA</li>
+    <li>lateral (22, 0, −2.5), 56 mm: lateral meniscus, lateral OA</li>
+    <li>notch (0.6, 7.7, −0.3), 48 mm: ACL</li>
+    <li>mcl (−42, 0, 0), 56 mm: MCL</li>
+    <li>pf (0.4, −38, 15.4), 56 mm: PF OA</li>
+    <li>pouch (0, −12.4, 12.5), 96 mm: effusion, synovitis</li>
+    <li>fossa (−12.5, 38.5, −7.8), 64 mm: Baker's</li>
+    <li>whole (0, 0, 0), 128 mm: contusion, fracture, and context for every finding</li>
+  </ul>
+  <h4>Training signal</h4>
+  <ul>
+    <li>Weighted soft-target BCE on z; mixed label table.</li>
+    <li class="auxl">Mirror augmentation, p = 0.5: images flipped, medial and lateral targets swapped, token geometry reordered to match.</li>
+    <li class="auxl">Weight EMA 0.999; slice jitter ±3; rigid jitter; slot dropout 0.2.</li>
+    <li>lr: encoder 8e-6, adapter 1e-5, heads 1e-3.</li>
+  </ul>
+  <h4>Outcome</h4>
+  <ul>
+    <li>Best epochs 22 / 21 / 22 / 21 / 27.</li>
+    <li>OOF 0.8783 (K = 6), 0.8800 (K = 16).</li>
+    <li>Injector gates stay small: γ RMS about 0.001 to 0.002 at epoch 32 on fold 0.</li>
+    <li>Offset +0.069, against +0.063 for the simpler anchored DINOv2 model.</li>
+  </ul>
+</aside>
+</div>
+</article>
+
+<!-- ======================= POTTO ======================= -->
+<article class="sheet" id="d-potto">
+<header><h3>potto</h3><p>DINOv2-B with a window-MIL readout, trained with subset distillation from its own weight average. Blend weight 0.25, K = 6. 5-fold CV 0.8715 ± 0.0089; solo 0.946 public.</p></header>
+<div class="sheet-body">
+<div class="pipe">
+  <div class="st"><b>Cached triplets</b> <i>(B, 6, K, 3, 336, 336) uint8</i><span>plus presence mask m: (B, 6)</span></div>
+  <div class="par two-b">
+    <div class="pipe">
+      <div class="lbl">Live model, full set of series (mask m)</div>
+      <div class="st enc"><b>DINOv2 ViT-B/14</b>
+        <div class="cells"><div class="fz">0</div><div class="fz">1</div><div class="fz">2</div><div class="fz">3</div><div class="fz">4</div><div class="fz">5</div><div class="ft">6</div><div class="ft">7</div><div class="ft">8</div><div class="ft">9</div><div class="ft">10</div><div class="ft">11</div></div>
+        <span>blocks 6–11 + final norm at lr 8e-6</span></div>
+      <div class="st new"><b>Window-MIL head</b> <i>(B, 12)</i><span>window features 768 → 256 + slot + metadata → MLP scorer → top-32 mean of probabilities per series → max over series</span></div>
+      <div class="st out"><b>z<sub>full</sub></b><span>weighted soft-target BCE against the labels</span></div>
+    </div>
+    <div class="pipe">
+      <div class="lbl">Distillation pair, same images</div>
+      <div class="par two-b inner">
+        <div class="pipe">
+          <div class="st aux"><b>EMA teacher</b><span>weight average of the live model, no gradient; sees all present series (mask m)</span></div>
+          <div class="st aux"><b>Sharpened target</b> <i>(B, 12)</i><span>t = σ(z<sub>teacher</sub> / 0.5)</span></div>
+        </div>
+        <div class="pipe">
+          <div class="st aux"><b>Subset mask m′</b><span>each present series kept with p = 0.5; at least one kept and at least one dropped</span></div>
+          <div class="st aux"><b>Live student</b> <i>(B, 12)</i><span>same weights as the live model, forward under m′ → z<sub>sub</sub></span></div>
+        </div>
+      </div>
+      <div class="st aux"><b>Subset term</b><span>BCE(z<sub>sub</sub>, t), weight 0.5. Gradient reaches the live model through the student pass only.</span></div>
+    </div>
+  </div>
+  <div class="st out"><b>Loss</b><span>BCE(z<sub>full</sub>, labels) + 0.5 · BCE(z<sub>sub</sub>, t). At inference only the single forward pass on the left exists.</span></div>
+</div>
+<aside>
+  <h4>Why this shape</h4>
+  <ul>
+    <li>The max over series makes the prediction depend on whichever series shows the finding. Test studies often lack sequences, so the model is asked to reach the full-study answer from a partial study.</li>
+    <li>The teacher is a slowly moving average under no gradient, which rules out the trivial solution where both passes collapse to a constant.</li>
+    <li>The full-set pass receives no gradient from the subset term, so it is not pulled toward the weaker subset prediction.</li>
+  </ul>
+  <h4>Training signal</h4>
+  <ul>
+    <li class="auxl">Weight EMA 0.999 (also the shipped weights when it scores higher).</li>
+    <li class="auxl">Triplet jitter ±1; rigid jitter; slot dropout 0.2.</li>
+    <li>lr: encoder 8e-6, head 1e-3. Mixed label table.</li>
+  </ul>
+  <h4>Outcome</h4>
+  <ul>
+    <li>Best epochs 31 / 29 / 22 / 25 / 27: later than the other systems.</li>
+    <li>OOF 0.8712; hard 0.712, typical 0.885.</li>
+    <li>+0.0083 OOF over galago, the same network without distillation and EMA.</li>
+  </ul>
+</aside>
+</div>
+</article>
+
+<!-- ======================= GALAGO ======================= -->
+<article class="sheet" id="d-galago">
+<header><h3>galago</h3><p>The plain window-MIL model: DINOv2-B, patch-level scoring, no weight averaging and no auxiliary loss. Blend weight 0.15, K = 6. 5-fold CV 0.8632 ± 0.0079; solo 0.942 public.</p></header>
+<div class="sheet-body">
+<div class="pipe">
+  <div class="st"><b>Cached triplets</b> <i>(B, 6, K, 3, 336, 336) uint8</i><span>gather present series → N·K images; ÷255; ImageNet normalisation</span></div>
+  <div class="st enc"><b>DINOv2 ViT-B/14</b> <i>(N·K, 1 + 576, 768)</i>
+    <div class="cells"><div class="fz">0</div><div class="fz">1</div><div class="fz">2</div><div class="fz">3</div><div class="fz">4</div><div class="fz">5</div><div class="ft">6</div><div class="ft">7</div><div class="ft">8</div><div class="ft">9</div><div class="ft">10</div><div class="ft">11</div></div>
+    <span>patch embedding and blocks 0–5 frozen; blocks 6–11 and the final norm fine-tuned at lr 8e-6. The CLS token is discarded.</span></div>
+  <div class="st"><b>Windows of one series</b> <i>(N, K·576, 768)</i><span>all patch tokens of all triplets of a series form one bag: 2,304 windows in training, 3,456 at K = 6</span></div>
+  <div class="st new"><b>Window features</b> <i>(N, K·576, 256)</i><span>LayerNorm → Linear 768 → 256 → GELU; + slot embedding; + MLP(TR, TE, spacing, n slices) 4 → 64 → 256; dropout 0.2</span></div>
+  <div class="st new"><b>Window scorer</b> <i>(N, K·576, 12)</i><span>MLP 256 → 256 → 12: "does this patch show finding t?"</span></div>
+  <div class="st new"><b>Level 1: top-32 mean of probabilities</b> <i>(B, 6, 12)</i><span>σ(logits), 32 highest windows per series and finding, averaged. Bounded in [0, 1], so one extreme window cannot dominate; gradient reaches 32 locations per series.</span></div>
+  <div class="st new"><b>Level 2: max over present series</b> <i>(B, 12)</i><span>a finding visible on one sequence makes the study positive; absent slots can never win</span></div>
+  <div class="st out"><b>Study logits</b> <i>(B, 12)</i><span>z = log p − log(1 − p), p clamped to [1e-6, 1 − 1e-6]; weighted soft-target BCE</span></div>
+</div>
+<aside>
+  <h4>Training signal</h4>
+  <ul>
+    <li>Weighted soft-target BCE; mixed label table.</li>
+    <li class="auxl">Triplet jitter ±1; rigid jitter; slot dropout 0.2.</li>
+    <li>lr: encoder 8e-6, head 1e-3. No EMA.</li>
+  </ul>
+  <h4>Outcome</h4>
+  <ul>
+    <li>Best epochs 20 / 30 / 29 / 24 / 25.</li>
+    <li>OOF 0.8629; hard 0.702, typical 0.873.</li>
+    <li>9.5 h for five folds, the cheapest system.</li>
+    <li>Highest offset of the four (+0.079): the weakest locally, yet 0.942 on the public leaderboard.</li>
+  </ul>
+  <h4>Role in the blend</h4>
+  <ul><li>Its predictions come from a small set of patches in a single series, a different error structure from the study-wide queries of matuku.</li></ul>
+</aside>
+</div>
+</article>
+</section>
+
+<!-- ============================================================ 5 -->
+<section id="train">
+<h2><span class="n">6</span>Training regime</h2>
+<p class="plain">Each fold model trains for up to 60 epochs with a one-cycle learning-rate schedule, is validated every epoch, and stops 10 epochs after its best validation score. The checkpoint at the best epoch is the one that ships. In practice the best epoch falls around 18 to 22 and training stops near epoch 30.</p>
+
+<dl class="kv">
+  <dt>Objective</dt><dd>Binary cross-entropy with logits on soft targets, per cell, weighted and averaged. Cell weight = 3.0 for gold (radiologist) labels; <span class="mono">0.25 + 0.75 · confidence</span> for report-derived cells.</dd>
+  <dt>Optimiser</dt><dd>AdamW, weight decay 0.02. No decay on biases, norms, slot embeddings, anchor positions or radii.</dd>
+  <dt>Parameter groups</dt><dd>Encoder 8e-6 (DINOv2) or 3e-5 (CoAtNet); all new modules (projection, pooling, heads, queries) 1e-3.</dd>
+  <dt>Schedule</dt><dd>OneCycleLR per group, peak at the rates above, 15 % warm-up (<span class="mono">pct_start = 0.15</span>), stepped per batch over the full 60-epoch horizon.</dd>
+  <dt>Batch</dt><dd>4 studies, i.e. up to 4 × 6 × 4 = 96 encoder images per step. About 880 steps per epoch.</dd>
+  <dt>Precision</dt><dd>Mixed precision (fp16 autocast + GradScaler) for training; the query block and all evaluation run in fp32 (fp16 evaluation produced about 6 % non-finite logits).</dd>
+  <dt>Gradient clipping</dt><dd>Global norm 5.0.</dd>
+  <dt>Regularisation</dt><dd>Dropout 0.2 before the head, slot dropout 0.2, the rigid and slice-position augmentation of section 3.</dd>
+  <dt>Horizon and stopping</dt><dd>60 epochs maximum; validation macro AUC at K = 6 every epoch; early stop with patience 10; ship the validation-optimal checkpoint.</dd>
+  <dt>Seed</dt><dd>2026 for every run, so arms differ only in the flag under test.</dd>
+  <dt>Cost</dt><dd>Roughly 2 to 6.5 hours per fold on one RTX 5090 depending on the system (matuku: 32 h for five folds).</dd>
+</dl>
+
+<h3>Curve shape</h3>
+<p>Validation rises steeply for about 15 epochs, peaks, then drifts down while training AUC continues to climb. For matuku the five folds peaked at epochs 22, 18, 21, 20 and 20, with train AUC 0.93 to 0.95 at the peak and 0.97 to 0.99 by the stop. A typical fold loses about 0.01 validation AUC between peak and stop, so the horizon is long enough: the model is trained past its overfit point and the selection is what protects it.</p>
+
+<div class="note"><b>Selection bias, stated.</b> The checkpoint is chosen on the same fold it is scored on, so each fold's reported AUC is optimistic by the selection effect. Every arm is selected the same way, so comparisons between arms are fair, but the absolute number is an upper estimate of that fold's generalisation.</div>
+</section>
+
+<!-- ============================================================ 6 -->
+<section id="cv">
+<h2><span class="n">7</span>Cross-validation protocol</h2>
+<p class="plain">We split the 4,407 studies into five fixed folds, train five models that each hold one fold out, and judge every change on all five. A single fold can be off by about ±0.03, so a one-fold result was never accepted as a result.</p>
+
+<h3>How the split is built</h3>
+<p>The split is grouped by the <em>report text</em>, not by study: <code>fold = int(md5(report)[:8], 16) % 5</code>. 131 studies share a byte-identical report (template reads) and therefore share one derived target vector; a study-level split would score a model on a target whose source it trained on. The rule takes no seed, so it is reproducible from the definition alone. Fold sizes are 881 / 834 / 937 / 885 / 870, frozen in <code>cache/folds_k5_reporthash.csv</code>.</p>
+
+<h3>What is reported for every experiment</h3>
+<ul>
+  <li><b>Per-fold macro AUC, mean and standard deviation.</b> The between-fold standard deviation is 0.007 to 0.010, several times the seed noise (about 0.002). Fold 1 is consistently the hardest and fold 2 the easiest.</li>
+  <li><b>Pooled out-of-fold AUC</b> over all 4,407 studies. Predictions are rank-normalised within each fold before pooling, since fold models have different score scales and AUC reads order (0.8421 versus 0.8378 raw on the reference run).</li>
+  <li><b>Hard and typical cohorts.</b> The 441 worst-decile studies of a reference run are frozen in <code>cache/hard_cohort_ids.json</code>; every run reports AUC on that cohort and on the rest.</li>
+  <li><b>Train AUC</b> at the selected epoch, to separate underfitting from overfitting.</li>
+</ul>
+<p>Validation always uses the published label table plus gold, whichever table the model was trained on, so numbers remain comparable across label experiments.</p>
+
+<div class="def"><b>Out-of-fold (OOF) prediction.</b> Each study is predicted by the one model that never saw it. Concatenating the five held-out sets gives an honest prediction for every training study, which is what blend weights and cohort analyses are computed on.</div>
+
+<h3>Promotion ladder</h3>
+<p>New ideas were screened on fold 0. An arm gaining at least +0.004 over its matched control went to fold 3 for replication, then to all five folds. From mid-competition, a fold-0 model was also submitted against its fold-0 control, because the local-to-leaderboard offset differs by family and a matched leaderboard pair is the only direct read of it. Predictions for each submission were written down before the score arrived.</p>
+
+<div class="wide"><table>
+<caption>Per-fold validation macro AUC of the four final systems (K = 6, v2 + gold labels).</caption>
+<thead><tr><th>System</th><th class="num">Fold 0</th><th class="num">Fold 1</th><th class="num">Fold 2</th><th class="num">Fold 3</th><th class="num">Fold 4</th><th class="num">Mean ± sd</th><th class="num">OOF</th><th class="num">Hard</th><th class="num">Typical</th></tr></thead>
+<tbody>
+<tr class="hl"><td>matuku</td><td class="num">0.8813</td><td class="num">0.8696</td><td class="num">0.8969</td><td class="num">0.8781</td><td class="num">0.8856</td><td class="num">0.8823 ± 0.0090</td><td class="num">0.8820</td><td class="num">0.730</td><td class="num">0.896</td></tr>
+<tr><td>takahe</td><td class="num">0.8779</td><td class="num">0.8663</td><td class="num">0.8898</td><td class="num">0.8799</td><td class="num">0.8795</td><td class="num">0.8787 ± 0.0075</td><td class="num">0.8783</td><td class="num">0.723</td><td class="num">0.891</td></tr>
+<tr><td>potto</td><td class="num">0.8715</td><td class="num">0.8570</td><td class="num">0.8844</td><td class="num">0.8691</td><td class="num">0.8756</td><td class="num">0.8715 ± 0.0089</td><td class="num">0.8712</td><td class="num">0.712</td><td class="num">0.885</td></tr>
+<tr><td>galago</td><td class="num">0.8629</td><td class="num">0.8502</td><td class="num">0.8749</td><td class="num">0.8647</td><td class="num">0.8632</td><td class="num">0.8632 ± 0.0079</td><td class="num">0.8629</td><td class="num">0.702</td><td class="num">0.873</td></tr>
+</tbody></table></div>
+
+<figure class="chart">
+<svg id="perlabel" viewBox="0 0 760 330" role="img" aria-label="Per-finding AUC of matuku"></svg>
+<figcaption>Per-finding OOF AUC of matuku (5 folds, K = 6). Meniscus, Baker's cyst and fracture rank best; MCL and lateral OA remain the weakest.</figcaption>
+</figure>
+</section>
+
+<!-- ============================================================ 7 -->
+<section id="infer">
+<h2><span class="n">8</span>Inference and submission</h2>
+<p class="plain">At test time the notebook rebuilds exactly the training-time pixels and geometry from raw DICOM, runs every fold model, converts each system's scores to ranks and averages them.</p>
+<ol>
+  <li><b>Same reading rules.</b> Each weight package records its pixel rules (crop, band, slice count, ordering, laterality) and the notebook adopts them before decoding, so a member can never be fed pixels its weights did not see. Per-token geometry is rebuilt from the test DICOM headers.</li>
+  <li><b>Fingerprint check.</b> Every member reproduces a recorded forward-pass checksum after loading, or the run stops. Weights loading into a slightly different architecture is otherwise silent.</li>
+  <li><b>Evaluation view.</b> One deterministic view per member: K = 16 triplets per slot for matuku, K = 6 for the others. Batch of 2 studies on a T4.</li>
+  <li><b>Ensembling.</b> Each fold model's 12 columns are converted to percentile ranks over the whole test set and the five are averaged; the system average is ranked again; systems are then combined by a weighted mean of ranks. Ranking over the whole test set, not within decode chunks, was worth about +0.001.</li>
+  <li><b>Safety.</b> A constant 0.5 submission is written first; any study with no usable series gets 0.5.</li>
+</ol>
+<p>Runtime budget is counted in units of "one member forwarding one triplet per slot": cost ≈ members × K × 0.059 h on one T4. MATUKU ×5 at K = 16 is 160 units on two T4s; the four-system blend is 250 units, about 7.4 h against the 9 h cap.</p>
+</section>
+
+<div class="part-break"><b>Refinements</b><span>Everything below was added to the core system one flag at a time, each against a matched control.</span></div>
+
+<!-- ============================================================ 8 -->
+<section id="ladder">
+<h2><span class="n">9</span>Ablation ladder</h2>
+<p class="plain">The path from the public baseline to the final single system, one change per row. Local CV rose by 0.040 and the public leaderboard by 0.056. The two biggest steps were changes of readout, not of encoder.</p>
+
+<figure class="chart">
+<svg id="ladderchart" viewBox="0 0 860 470" role="img" aria-label="Ablation ladder: 5-fold CV and public LB per step"></svg>
+<figcaption>5-fold CV mean (K = 6, teal) and public leaderboard (amber) for each step. The CoAtNet swap (loris) lowers local CV yet raises the leaderboard: its family offset is larger, which is why families are never ranked against each other on local CV.</figcaption>
+</figure>
+
+<div class="wide"><table>
+<thead><tr><th>Step</th><th>Change relative to the row above</th><th class="num">5-fold CV</th><th class="num">Δ CV</th><th class="num">Public LB</th></tr></thead>
+<tbody id="laddertable"></tbody></table></div>
+</section>
+
+<!-- ============================================================ 9 -->
+<section id="tricks">
+<h2><span class="n">10</span>Each refinement in detail</h2>
+
+<h3 id="t-wmil">Window-level multiple-instance readout (window-MIL)</h3>
+<p><b>Plain version.</b> Instead of summarising a series and then classifying it, classify every image patch and then ask whether any small group of patches, in any series, looks abnormal.</p>
+<p>Every patch token is projected to 256-d, receives the slot and metadata embeddings, and is scored for all 12 findings by a two-layer MLP. Per series, the mean of the top 32 window <em>probabilities</em> is taken (out of about 3,456 windows at K = 6), then the maximum over present series. This is the multiple-instance formulation used in whole-slide pathology: one bag label, an unknown small set of positive instances. The non-linearity sits in the aggregator, which is the point: for a linear head with mean pooling, pooling predictions equals predicting from pooled features, and an attention-pooled variant measured +0.0008. With top-k and max the two are no longer equivalent.</p>
+<p><b>Effect:</b> CV 0.8534 → 0.8620 (5/5 folds); public LB 0.921 → 0.938, the largest single leaderboard step. Its offset (+0.076) is the highest among fine-tuned families. In the final blend this readout lives in potto, galago and takahe.</p>
+
+<h3 id="t-anchor">Anchored 3D finding queries</h3>
+<p>Described in section 4, since it is part of the core. Added to the pooled DINOv2-B model: CV 0.8534 → 0.8691 (+0.0157, 5/5 folds), public LB 0.939. It beat window-MIL locally by +0.007 but only by +0.001 on the leaderboard, the first clear case of a family offset absorbing a local gain.</p>
+
+<h3 id="t-ema">Weight EMA</h3>
+<p><b>Plain version.</b> Keep a running average of the weights during training and evaluate that average; it is a smoother model than any single step.</p>
+<p>Decay 0.999 with a warm-up ramp <code>min(0.999, (1+t)/(10+t))</code>; buffers are averaged too. Both live and EMA weights are scored every epoch and the better of the two is kept per epoch, so the benefit is measured, never assumed. <b>Effect:</b> OOF 0.8688 → 0.8746 (+0.0058, 5/5 folds); public LB 0.939 → 0.941. In a blend with a second system the gain vanished (0.945 with and without): weight averaging and model averaging are both variance reduction and substitute for each other.</p>
+
+<h3 id="t-unfreeze">Deeper partial fine-tuning</h3>
+<p>Unfreezing the last 9 instead of 6 DINOv2 blocks at the same 8e-6: CV 0.8749 → 0.8772, public LB 0.941 → 0.943. Going to all 12 collapsed (fold 0 −0.007 locally, LB 0.930 versus 0.943).</p>
+
+<h3 id="t-adapters">Grouped series adapters (factor-LoRA)</h3>
+<p><b>Plain version.</b> A sagittal T1 image and an axial fat-suppressed image are different visual tasks. We give the shared encoder a small, cheap set of extra weights that switch on per plane and per contrast, while the bulk of the encoder stays shared.</p>
+<p>On each targeted linear layer (attention <code>qkv</code> and <code>proj</code>, MLP <code>fc1</code> and <code>fc2</code>; 1×1 convolutions in CoAtNet's transformer blocks) the output becomes</p>
+<p class="mono">W x + s · (B<sub>plane[p]</sub> + B<sub>contrast[c]</sub>) · (A x), &nbsp; s = α / √r</p>
+<p>with a shared down-projection A (rank r = 8, α = 16), one zero-initialised up-projection per plane (3) and per contrast (3). At step 0 the encoder is unchanged. The base weights continue to be fine-tuned underneath. Learning rates: A at 1e-5, B at 16× that (the LoRA+ rule: B starts at zero and would otherwise be the bottleneck). An earlier attempt at 1e-4 shifted layers by 3 to 13 % in one epoch and collapsed the fine-tune; 1e-5 is the working value.</p>
+<p><b>Effect:</b> on DINOv2, CV 0.8772 → 0.8797 (+0.0026 OOF, 5/5 folds), hard cohort +0.010; public LB unchanged at 0.943, with +0.001 once test-time views were added.</p>
+
+<h3 id="t-jitter">Slice jitter</h3>
+<p>Triplet centres are jittered by up to ±3 slices instead of ±1 from the first epoch, so the slices a study presents change more between epochs. It flattens the post-peak decline. <b>Effect:</b> CV 0.8797 → 0.8817 (+0.0020 OOF, 5/5 folds non-negative, paired corrected t-test p ≈ 0.14); public LB 0.943 → 0.944. On CoAtNet, adapters and jitter together gave +0.0043 OOF at K = 6 (5/5 folds) and +0.0030 at K = 16.</p>
+
+<h3 id="t-mix">Mixed label table</h3>
+<p><b>Plain version.</b> Two independent groups published report-derived labels. Averaging the two tables cell by cell gives a better training target than either alone.</p>
+<p>Training targets are the per-cell mean of the published <code>report_labels_v2</code> table and a second public hybrid table (JEV); 450 cells cross 0.5 and the mean target moves from 0.349 to 0.344. Confidence weights are unchanged, and evaluation stays on v2 + gold. On a fold-0 leaderboard triple with an identical recipe: v2 only 0.938, JEV only 0.934, mean of both 0.940. Locally the gain is small (+0.0006 to +0.0013 OOF), but every mix-trained system beat its v2 twin on the leaderboard by +0.001 to +0.005, with the largest steps on the window-MIL systems. The gain arrives through the offset: the averaged labels are closer to what radiologists mark on images.</p>
+
+<h3 id="t-coatnet">Encoder swap to CoAtNet-RMLP-2</h3>
+<p>Same readout, EMA and labels, with DINOv2-B replaced by a convolution-attention hybrid at 384 px, fully fine-tuned at 3e-5. Locally it trails the DINOv2 line (CV 0.8780 versus 0.8824), but the leaderboard reverses the order: 0.947 versus 0.945 as five-fold solos. The measured offset is +0.069 against +0.063. A fold-0 pair had shown the same thing in advance (0.941 versus 0.940 despite −0.003 locally), which is what justified promoting it.</p>
+
+<h3 id="t-k16">Denser evaluation: K = 16</h3>
+<p>Models train with 4 triplets per slot and are selected at 6. Scoring the same weights with 16 triplets per slot costs nothing at training time. <b>Effect</b> on matuku OOF: K = 6 0.8820, K = 16 0.8837, K = 22 0.8839 (saturated). On the leaderboard the step transferred at about two thirds: loris 0.947 → 0.949, indri 0.945 → 0.947. A single K = 16 view also beat averaging a K = 16 and a K = 10 view (0.948 versus 0.946), so no lower-K views are mixed in.</p>
+
+<h3 id="t-subset">Subset distillation (potto)</h3>
+<p><b>Plain version.</b> Test studies often lack some sequences. We train the model to give the same answer from a random subset of a study's series as its own averaged copy gives from all of them.</p>
+<p>An asymmetric self-distillation term on a window-MIL model: the teacher is the EMA copy on the full set of present series under no gradient; the student is the live model on a random strict subset (each series kept with probability 0.5, at least one kept and one dropped). Loss: BCE between student logits and teacher probabilities sharpened at temperature 0.5, weight 0.5. <b>Effect:</b> CV 0.8620 → 0.8702 over plain window-MIL (with EMA); as a five-fold solo, 0.941 on v2 labels and 0.946 on the mixed labels.</p>
+
+<h3 id="t-allinone">All-in-one DINOv2 head (takahe)</h3>
+<p>One DINOv2-B network carrying every readout at once: window-MIL as the base, anchored queries added on top, plus two further modules.</p>
+<ul>
+  <li><b>ROI-grid head.</b> Tokens are scatter-averaged by their canonical 3D position into eight anatomical regions of interest, each an 8³ voxel grid with a coverage channel; a shared 3D CNN embeds each region; each finding reads its own region, the whole-joint region and a region embedding. Its last layer is zero-initialised and its mixing weight fixed at 1 (a learned gate times a small head is a product of two near-zero terms and receives almost no gradient).</li>
+  <li><b>ViT-Adapter.</b> A small convolutional spatial-prior branch on the input image, injected into the token stream before blocks 0, 3, 6 and 9 through 3 × 3 neighbourhood cross-attention (width 256, 8 heads), each injection gated by a zero-initialised scale. GroupNorm throughout, so scores do not depend on batch composition. Adapter lr 1e-5.</li>
+  <li><b>Mirror augmentation with geometry reorder.</b> Half the studies are mirrored at train time, with medial and lateral targets swapped and token geometry reordered consistently.</li>
+</ul>
+<p><b>Effect:</b> locally it trails the simpler anchored model (OOF K = 16 0.8800 versus 0.8842), yet its fold-0 leaderboard score was higher (0.942 versus 0.939) and the five-fold solo reached 0.949: an offset of +0.069 versus +0.063. It entered the blend for that offset and for its different error structure.</p>
+
+<h3 id="t-noncompose">What did not compose</h3>
+<p>Several refinements helped alone and failed to stack: the ViT-Adapter on the anchored model (+0.004 on a fold-0 leaderboard pair, +0.001 at five folds, a tie on OOF); early-learning regularisation and manifold mixup of query outputs (each +0.002 to +0.004 on fold-0 pairs, neither additive with the other nor with teacher-blended labels). A single-fold leaderboard pair over-read the five-fold effect more than once, so five-fold predictions were always pre-registered from five-fold OOF.</p>
+</section>
+
+<!-- ============================================================ 10 -->
+<section id="blend">
+<h2><span class="n">11</span>The four-system blend</h2>
+<p class="plain">The final blend averages four systems that share the same training labels and similar offsets but read the tokens differently. It gained 0.002 public and 0.006 private over the best single system.</p>
+
+<div class="wide"><table>
+<thead><tr><th>System</th><th>Encoder</th><th>Readout</th><th>Extras</th><th class="num">Weight</th><th class="num">View</th><th class="num">OOF</th><th class="num">Solo LB</th><th class="num">Offset</th></tr></thead>
+<tbody>
+<tr class="hl"><td>matuku</td><td>CoAtNet-RMLP-2 @384, full FT 3e-5</td><td>pooled + anchored queries</td><td>EMA, series adapters r8, jitter ±3</td><td class="num">0.45</td><td class="num">K16</td><td class="num">0.8837</td><td class="num">0.950</td><td class="num">+0.066</td></tr>
+<tr><td>potto</td><td>DINOv2-B, last 6 @ 8e-6</td><td>window-MIL (MLP, top-32, max)</td><td>EMA, subset distillation 0.5</td><td class="num">0.25</td><td class="num">K6</td><td class="num">0.8712</td><td class="num">0.946</td><td class="num">+0.075</td></tr>
+<tr><td>takahe</td><td>DINOv2-B, last 6 @ 8e-6</td><td>window-MIL + anchored queries + ROI-grid</td><td>EMA, ViT-Adapter, jitter ±3, mirror</td><td class="num">0.15</td><td class="num">K6</td><td class="num">0.8783</td><td class="num">0.949 (K16)</td><td class="num">+0.069</td></tr>
+<tr><td>galago</td><td>DINOv2-B, last 6 @ 8e-6</td><td>window-MIL (MLP, top-32, max)</td><td>none</td><td class="num">0.15</td><td class="num">K6</td><td class="num">0.8629</td><td class="num">0.942</td><td class="num">+0.079</td></tr>
+</tbody></table></div>
+<p>All four: mixed labels, report-hash 5 folds, seed 2026, batch 4, 60-epoch one-cycle with patience 10. Blend OOF 0.8892, against 0.8880 for the three-system version without takahe (+0.0012, 5/5 folds) and 0.8837 for matuku alone.</p>
+
+<h3>The rule that decided blend membership</h3>
+<p>Early in the competition, blends chosen for low error correlation ("diversity") gained locally and returned nothing or lost on the leaderboard, six times out of six. The worst case, a report-supervised latent model with residual correlation 0.75, gained +0.014 locally and lost 0.034 on the leaderboard. The explanation is the offset: a blend's leaderboard score is approximately its local score plus the weighted mean of its members' offsets, minus a bias that grows with the number of members (about 0.006 for two systems, 0.009 for three). A member that agrees with report-derived labels for the wrong reason has a low offset and drags the blend down, however decorrelated it is.</p>
+<p>Two operating rules followed. No system receives blend weight until its own offset has been measured by a solo submission. And local blend gains are discounted: around the final plateau, reweightings worth +0.001 locally were invisible at the leaderboard's 0.001 resolution (five different blends scored 0.952).</p>
+</section>
+
+<!-- ============================================================ 11 -->
+<section id="variants">
+<h2><span class="n">12</span>Other variations explored</h2>
+<p class="plain">A record of directions that were measured and not shipped. Several are neutral or negative in the form tried; each row names the formulation, since a different formulation of the same idea may behave differently.</p>
+
+<div class="wide"><table>
+<thead><tr><th>Direction</th><th>Formulation tested</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Label sources</td><td>JEV only; three-table mean; Dawid–Skene posterior over text and image raters; gold-calibrated remap of grades; locally extracted rubric grades from a 27B LLM</td><td>Fold-0 or full-data LB: 0.934, 0.935, 0.938 versus mix 0.940; remap 0.934 versus 0.935; rubric grades 0.892. Only the two-table mean transferred.</td></tr>
+<tr><td>Teacher-blended labels</td><td>0.5 mix + 0.5 isotonic-calibrated image-model OOF, fold-aware</td><td>Fold-0 LB 0.943 versus 0.940; full-data single model 0.948 versus 0.947. Positive, arrived too late to retrain every system.</td></tr>
+<tr><td>Noisy-label handling</td><td>Down-weighting 2,646 flagged cells; early-learning regularisation; generalised CE; AUC-margin loss fine-tune</td><td>Down-weighting +0.0019 OOF but −0.004 LB. ELR +0.004 on a fold-0 LB pair, not additive with other label changes.</td></tr>
+<tr><td>Report-text distillation</td><td>Auxiliary cosine loss between the study vector and a language-stripped report embedding, λ = 0.05</td><td>+0.0070 on fold 1 with a shuffled-report control below baseline (real signal); LB read confounded by a 2-member submission.</td></tr>
+<tr><td>Ordinal supervision</td><td>CORAL on the five report grades in place of soft-target BCE</td><td>Fold 0 −0.008 against the window-MIL control; a grade-weighted BCE variant was a wash over two folds. Soft-target BCE already uses the grades, and AUC is blind to recalibration.</td></tr>
+<tr><td>Test-time augmentation</td><td>K = 10 plus pixel-shifted K = 6 views (window-MIL); K-only views on anchored models</td><td>+0.004 LB on window-MIL at K = 6, +0.001 on anchored models; negative once the base view is K = 16.</td></tr>
+<tr><td>Post-hoc readouts</td><td>kNN memory over window features; cross-plane consensus stackers</td><td>+0.013 to +0.017 OOF, −0.001 to −0.015 LB. Readouts fitted on report-derived OOF do not transfer.</td></tr>
+<tr><td>Second encoder</td><td>TIPSv2-B tokens gated with DINOv2-B tokens per window</td><td>CV 0.8662 versus 0.8620 (5/5), LB +0.001 at twice the inference cost.</td></tr>
+<tr><td>Other backbones</td><td>DINOv3 ConvNeXt-B @384; DINOv2-L and V-JEPA-L frozen probes; RADIO; MRI-CORE; DINOv3 ViT with LoRA</td><td>ConvNeXt fold-0 LB 0.942 (offset like CoAtNet). MRI-CORE −0.039 on fold 0. Frozen-probe blends −0.005 LB.</td></tr>
+<tr><td>True 3D</td><td>Frozen DINOv2 tokens lifted to a 32³ grid by DICOM geometry + 3D CNN; raw-pixel 3D networks; a faithful AnyMC3D port</td><td>Lift CV 0.8348, LB 0.899. Routing the same tokens into anatomical ROI crops: CV 0.8388, LB 0.919. Raw-pixel 3D about 0.81 on fold 0.</td></tr>
+<tr><td>Input reading</td><td>Slice band 2 to 98 %; 32 cached slices; 8 training triplets; single slice replicated in 3 channels; learned slice-combiner stem</td><td>Wider band −0.004 to −0.011 locally. Mono-slice ties the triplet (0.8771 versus 0.8778): the neighbour channels are nearly free capacity.</td></tr>
+<tr><td>Dense decoders</td><td>DPT-style multi-layer reassembly, intermediate-CLS concatenation, spatial attention pooling</td><td>+0.0007 against a paired control over two seeds. The decoder alone reaches the CLS readout's score, so it substitutes for it instead of adding to it; gated side branches were driven to about zero by training.</td></tr>
+<tr><td>Single full-data model</td><td>One model on all 4,407 studies, uniform average of EMA weights over epochs 19 to 27</td><td>LB 0.947 at one fifth the inference cost of the five-fold ensemble (0.948). The efficiency-track candidate.</td></tr>
+<tr><td>Public models as members</td><td>Our systems rank-blended at 0.2 into a public CoAtNet + ConvNeXt blend scoring 0.956</td><td>0.955 to 0.956: no gain at LB resolution.</td></tr>
+</tbody></table></div>
+</section>
+
+<!-- ============================================================ 12 -->
+<section id="transfer">
+<h2><span class="n">13</span>Local, public, private</h2>
+<p class="plain">The private leaderboard was uniformly harder: everything we submitted dropped by about 0.014, and the order was preserved. Blends lost slightly less than single systems.</p>
+<div class="wide"><table>
+<thead><tr><th>Submission</th><th class="num">Local OOF</th><th class="num">Public</th><th class="num">Private</th><th class="num">Public − private</th></tr></thead>
+<tbody>
+<tr class="hl"><td>TAKAHE-QUAD (four systems)</td><td class="num">0.8892</td><td class="num">0.952</td><td class="num">0.939</td><td class="num">0.013</td></tr>
+<tr><td>MATUKU ×5, K = 16</td><td class="num">0.8837</td><td class="num">0.950</td><td class="num">0.933</td><td class="num">0.017</td></tr>
+</tbody></table></div>
+<p>Across all 48 scored submissions the public-to-private drop averaged −0.0136 for blends (sd 0.0010), −0.0137 for single full-data models, −0.0145 for five-fold solos and −0.0150 for single-fold models; Pearson correlation 0.959, Spearman 0.951 between public and private scores. The shift is a level change, consistent with a different prevalence or difficulty in the private half, and not a reshuffle. The blend's private margin over the solo (+0.006) matched a pre-deadline bootstrap simulation of the split (+0.0055 ± 0.0011).</p>
+
+<h3>What carried the result</h3>
+<ol>
+  <li><b>Reading the study correctly</b>: geometric slice ordering, constant physical crop, contrast-aware slots, laterality from geometry.</li>
+  <li><b>An unmodified pretrained 2D encoder on 3-slice inputs</b>, partially fine-tuned at a very low rate.</li>
+  <li><b>A readout matched to the problem</b>: findings are small and local, so predicting at patch level or attending to a 3D anatomical location beat pooling features.</li>
+  <li><b>Labels closer to image reads</b>: averaging two report-derived tables.</li>
+  <li><b>Judging by matched leaderboard pairs</b> where the local proxy was known to be biased across families, and blending only systems with measured offsets.</li>
+</ol>
+<p style="color:var(--slate);font-size:.93rem">Sources: <code>README.md</code>, <code>models/&lt;system&gt;-cv5/{config,scores}.json</code>, <code>src/dualstage</code>, <code>src/rsna_baseline</code>, and the experiment journal and leaderboard on the <code>dev</code> branch.</p>
+</section>
+</main>
+</div>
+
+<script>
+(function(){
+const NS="http://www.w3.org/2000/svg";
+function el(p,t,a,txt){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;p.appendChild(e);return e;}
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+/* ---------- anchors: [name, U, V, W, diffuse] in mm ---------- */
+const A=[["ACL",0,8,0,0],["MCL",-42,0,0,0],["Medial meniscus",-22,0,-4,0],["Lateral meniscus",22,0,-4,0],
+["Medial OA",-22,0,0,0],["Lateral OA",22,0,0,0],["PF OA",0,-38,15,0],["Effusion, synovitis",0,-12,12,1],
+["Baker's",-12,38,-8,0],["Contusion, fracture",0,0,0,1]];
+function anchors(id,title,ix,iy,xl,xr,yt,yb,flipY){
+  const s=document.getElementById(id),W=440,H=400,cx=W/2,cy=H/2+12,sc=2.55;
+  const fluid=css("--fluid"),marrow=css("--marrow"),rule=css("--rule"),slate=css("--slate"),bone=css("--bone");
+  el(s,"text",{x:14,y:24,"font-size":15,"font-weight":700},title);
+  for(let m=-60;m<=60;m+=20){
+    el(s,"line",{x1:cx+m*sc,y1:cy-65*sc,x2:cx+m*sc,y2:cy+65*sc,stroke:rule,"stroke-width":m===0?1.2:.5});
+    el(s,"line",{x1:cx-65*sc,y1:cy+m*sc,x2:cx+65*sc,y2:cy+m*sc,stroke:rule,"stroke-width":m===0?1.2:.5});
+  }
+  const lab=(x,y,t,anchor)=>el(s,"text",{x:x,y:y,"font-size":11,"text-anchor":anchor},t).setAttribute("style","fill:"+slate);
+  lab(cx-65*sc,cy+65*sc+14,xl,"start"); lab(cx+65*sc,cy+65*sc+14,xr,"end");
+  lab(cx+5,cy-65*sc+11,yt,"start"); lab(cx+5,cy+65*sc-4,yb,"start");
+  lab(W-14,24,"grid 20 mm","end");
+  const P=A.map((a,i)=>({i:i+1,x:cx+a[ix]*sc,y:cy+(flipY?-1:1)*a[iy]*sc,d:a[4]}));
+  P.forEach(q=>{ if(q.d)el(s,"circle",{cx:q.x,cy:q.y,r:40*sc,fill:marrow,"fill-opacity":.06,stroke:marrow,"stroke-dasharray":"4 4","stroke-width":1});});
+  P.forEach(q=>{ if(!q.d)el(s,"circle",{cx:q.x,cy:q.y,r:15*sc,fill:fluid,"fill-opacity":.07,stroke:fluid,"stroke-width":1});});
+  const groups={};
+  P.forEach(q=>{const k=Math.round(q.x)+"_"+Math.round(q.y);(groups[k]=groups[k]||[]).push(q);});
+  Object.values(groups).forEach(g=>{const q=g[0],mixed=g.some(z=>z.d)&&g.some(z=>!z.d),c=mixed?css("--ink"):(q.d?marrow:fluid);
+    el(s,"circle",{cx:q.x,cy:q.y,r:3.4,fill:c});
+    el(s,"text",{x:q.x+6,y:q.y-5,"font-size":13,"font-weight":700},g.map(z=>z.i).join(", "))
+      .setAttribute("style","fill:"+c+";paint-order:stroke;stroke:"+bone+";stroke-width:3.5px");});
+}
+anchors("anc-cor","Coronal view (from the front)",1,3,"medial (−U)","lateral (+U)","superior (+W)","inferior (−W)",true);
+anchors("anc-ax","Axial view (from above)",1,2,"medial (−U)","lateral (+U)","anterior (−V)","posterior (+V)",false);
+document.getElementById("anc-legend").innerHTML=A.map((a,i)=>'<li><b>'+(i+1)+'</b> '+a[0]+' <span>('+a[1]+', '+a[2]+', '+a[3]+') mm, σ '+(a[4]?40:15)+'</span></li>').join("");
+
+/* ---------- per-label ---------- */
+(function(){
+  const d=[["Medial meniscus",.9171],["Baker's",.9120],["Fracture",.9021],["Medial OA",.8914],["Synovitis",.8907],["ACL",.8905],
+           ["Contusion",.8835],["Lateral meniscus",.8807],["PF OA",.8695],["Effusion",.8591],["Lateral OA",.8497],["MCL",.8415]];
+  const s=document.getElementById("perlabel"),x0=150,x1=700,lo=.80,hi=.94,fluid=css("--fluid"),rule=css("--rule"),slate=css("--slate");
+  const X=v=>x0+(v-lo)/(hi-lo)*(x1-x0);
+  for(let v=.80;v<=.9401;v+=.02){el(s,"line",{x1:X(v),y1:14,x2:X(v),y2:300,stroke:rule,"stroke-width":.6});
+    el(s,"text",{x:X(v),y:318,"font-size":11,"text-anchor":"middle"},v.toFixed(2)).setAttribute("style","fill:"+slate);}
+  el(s,"line",{x1:X(.8823),y1:14,x2:X(.8823),y2:300,stroke:css("--marrow"),"stroke-width":1.2,"stroke-dasharray":"5 4"});
+  el(s,"text",{x:X(.8823)+4,y:12,"font-size":10.5},"macro 0.8823").setAttribute("style","fill:"+css("--marrow"));
+  d.forEach((r,i)=>{const y=24+i*23.5;
+    el(s,"text",{x:x0-10,y:y+4,"font-size":12.5,"text-anchor":"end"},r[0]);
+    el(s,"rect",{x:x0,y:y-7,width:X(r[1])-x0,height:14,fill:fluid,"fill-opacity":.85});
+    el(s,"text",{x:X(r[1])+6,y:y+4,"font-size":12,"font-weight":600},r[1].toFixed(3));});
+})();
+
+/* ---------- ladder ---------- */
+const L=[
+["V0","Public baseline kernel, reproduced: 12 slices per slot, 60 epochs",.8424,.894,""],
+["v2-S","Shared DINOv2-S on 3-slice triplets, gated attention over triplets, slot + metadata embeddings",.8490,.915,""],
+["v2-B","DINOv2-B, same recipe",.8534,.921,""],
+["wmil","Readout → window-MIL (patch-level scores, top-32, max over series)",.8620,.938,"branch"],
+["bharal","Pooled readout + anchored 3D finding queries (from v2-B)",.8691,.939,""],
+["+EMA","Weight EMA, decay 0.999",.8749,.941,""],
+["zorse","Unfreeze last 9 of 12 blocks",.8772,.943,""],
+["dorcopsis","Grouped series adapters (factor-LoRA r8)",.8797,.943,""],
+["huemul","Slice jitter ±3",.8817,.944,""],
+["indri","Mixed label table (v2 + JEV mean)",.8824,.945,""],
+["loris","Encoder → CoAtNet-RMLP-2 @384 on the zorse recipe + EMA + mixed labels",.8780,.947,"swap"],
+["matuku","loris + series adapters + slice jitter; LB read at K = 16",.8823,.950,"final"]];
+(function(){
+  const tb=document.getElementById("laddertable");let prev=null;
+  L.forEach(r=>{const tr=document.createElement("tr");if(r[4]==="final")tr.className="hl";
+    let d="";
+    if(prev!==null){ if(r[0]==="bharal"){const x=r[2]-.8534;d='<b class="up">+'+x.toFixed(4)+'</b> vs v2-B';}
+      else{const x=r[2]-prev;d='<b class="'+(x>=0?'up':'dn')+'">'+(x>=0?'+':'−')+Math.abs(x).toFixed(4)+'</b>';}}
+    tr.innerHTML='<td><b>'+r[0]+'</b></td><td>'+r[1]+'</td><td class="num">'+r[2].toFixed(4)+'</td><td class="num">'+d+'</td><td class="num">'+r[3].toFixed(3)+'</td>';
+    tb.appendChild(tr);prev=r[2];});
+  const s=document.getElementById("ladderchart"),x0=96,xm=440,x1=800,fluid=css("--fluid"),marrow=css("--marrow"),rule=css("--rule"),slate=css("--slate");
+  const Xc=v=>x0+(v-.84)/(.89-.84)*(xm-40-x0), Xl=v=>xm+20+(v-.89)/(.955-.89)*(x1-xm-20);
+  el(s,"text",{x:x0,y:18,"font-size":13,"font-weight":700},"5-fold CV, local labels").setAttribute("style","fill:"+fluid);
+  el(s,"text",{x:xm+20,y:18,"font-size":13,"font-weight":700},"Public leaderboard").setAttribute("style","fill:"+marrow);
+  for(let v=.84;v<=.8901;v+=.01){el(s,"line",{x1:Xc(v),y1:30,x2:Xc(v),y2:438,stroke:rule,"stroke-width":.6});
+    el(s,"text",{x:Xc(v),y:456,"font-size":11,"text-anchor":"middle"},v.toFixed(2)).setAttribute("style","fill:"+slate);}
+  for(let v=.89;v<=.9501;v+=.01){el(s,"line",{x1:Xl(v),y1:30,x2:Xl(v),y2:438,stroke:rule,"stroke-width":.6});
+    el(s,"text",{x:Xl(v),y:456,"font-size":11,"text-anchor":"middle"},v.toFixed(2)).setAttribute("style","fill:"+slate);}
+  let pc=null,pl=null;
+  L.forEach((r,i)=>{const y=48+i*34;
+    el(s,"text",{x:x0-12,y:y+4,"font-size":12.5,"text-anchor":"end","font-weight":r[4]==="final"?700:400},r[0]);
+    const c=[Xc(r[2]),y],l=[Xl(r[3]),y];
+    if(pc){el(s,"line",{x1:pc[0],y1:pc[1],x2:c[0],y2:c[1],stroke:fluid,"stroke-width":1.3,"stroke-opacity":.55});
+           el(s,"line",{x1:pl[0],y1:pl[1],x2:l[0],y2:l[1],stroke:marrow,"stroke-width":1.3,"stroke-opacity":.55});}
+    el(s,"circle",{cx:c[0],cy:y,r:r[4]==="final"?6:4.5,fill:fluid});
+    el(s,"rect",{x:l[0]-4.5,y:y-4.5,width:9,height:9,fill:marrow});
+    el(s,"text",{x:c[0]+9,y:y+4,"font-size":11.5},r[2].toFixed(4));
+    el(s,"text",{x:l[0]+9,y:y+4,"font-size":11.5},r[3].toFixed(3));
+    pc=c;pl=l;});
+})();
+
+/* ---------- toc highlight ---------- */
+const links=[...document.querySelectorAll("nav.toc a")],map={};
+links.forEach(a=>map[a.getAttribute("href").slice(1)]=a);
+const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){links.forEach(a=>a.classList.remove("on"));const a=map[e.target.id];if(a)a.classList.add("on");}});},{rootMargin:"-15% 0px -75% 0px"});
+document.querySelectorAll("main section[id]").forEach(s=>io.observe(s));
+})();
+</script>
+</body>
+</html>
